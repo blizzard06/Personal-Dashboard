@@ -174,7 +174,9 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
 
   function baseInput(f: FormState): NewDocumentInput {
     const link = f.link.trim() || null;
-    const location: DocumentRecord['location'] = isUpload ? 'drive' : path === 'id-vault' ? 'vault' : link ? (isDriveUrl(link) ? 'drive' : 'vault') : 'offline';
+    // 'vault' only for the explicit vault path; any other non-Drive link is 'offline' + link
+    // (the card then says "Open link", not "Open in vault").
+    const location: DocumentRecord['location'] = isUpload ? 'drive' : path === 'id-vault' ? 'vault' : link && isDriveUrl(link) ? 'drive' : 'offline';
     return {
       title: f.title.trim(), docType: f.docType, isIdentity: isIdentityType(f.docType), holder: f.holder,
       categoryId: findDocumentsCategoryId(categories), location, link: isUpload ? null : link,
