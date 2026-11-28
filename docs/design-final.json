@@ -1,0 +1,594 @@
+{
+ "name": "Home Dashboard v1: final system design (Google-native, no stored tokens, Firebase Spark)",
+ "angle": "Both judges picked Proposal 1 (Google-native, no backend) as the winner, so there was no split to settle and this design starts from it. Every factual error the judges found is fixed here.\n\nThe main fix concerns sign-in to Google. Proposal 1 said users would have to re-authorise \"roughly hourly\". In reality an installed iPhone or Android web app that keeps its Google token only in memory loses it almost every time the app is fully closed, so the cost is about one tap per cold open. This design states that plainly and decides the fallback now instead of later. The fallback is one small Cloudflare Worker that holds a Calendar-only refresh token. It is used only if a Phase 0 test with a written pass/fail rule fails.\n\nA few ideas from the runner-up proposals are added: a test pop-up step, renewal reminders that are real tasks, showing all Google text as plain text only, separate marker fields on app-created events, an allowlist by account ID, runbooks, and an export to a Google Sheet. Each addition passed one filter: it either fixes a correctness or security gap or removes a manual step that tends to fail silently. Everything else stays cut from v1.",
+ "summary": "WHAT IT IS. A private phone-first web app (installable PWA) for exactly two personal Gmail accounts, A and B. It is hosted on Firebase Hosting on the free Spark plan. There is no server code, no billing account and no card.\n\nWHERE THINGS LIVE.\n- Google Calendar holds every event, and its own servers deliver every reminder (phone pop-up plus email).\n- Firestore holds only what Google has no place for: the two-level category tree, tasks with A / B / both assignment, the document index, and settings.\n- Ordinary household documents go into Google Drive. Each person's upload goes from the browser into their own app-created folder, which is shared with the partner.\n- ID scans (passports, licences, national ID) are recommended to go in an end-to-end encrypted vault (Proton Drive free, or Bitwarden Families). The dashboard stores only holder, type, expiry and a link. A hardened Drive-only fallback exists if the couple refuse another app.\n\nSIGN-IN. There are two layers.\n- Firebase Auth (Google provider, email only, which triggers no warning screen) keeps an app session that persists across opens. Firestore rules allow only the two Firebase user IDs plus their verified emails.\n- Calendar and Drive access uses the Google Identity Services \"token model\": short-lived tokens held in memory, so no refresh token exists anywhere in the baseline.\n- The honest cost is that most cold opens on a phone need one tap (\"Load calendar\") before Google data appears. Tasks and documents load immediately from Firestore.\n- Phase 0 measures this cost with a written pass/fail rule. If it fails, one pre-decided contingency is added: a free Cloudflare Worker using the \"code model\" with a SEPARATE OAuth client that holds Calendar scopes only, encrypted, and never Drive. That removes the tap.\n\nCALENDARS. Five in total, all created and shared by hand once:\n- A's primary and B's primary, shared with each other at \"See all event details\".\n- \"Home\" (the shared calendar).\n- \"Deadlines \u2013 A\" and \"Deadlines \u2013 B\". Each is owned by that person and writable by the partner.\n\nDEADLINE ALERTS. Reminders are per user, so an alert is a timed event on the ASSIGNEE's own Deadlines calendar with reminders.useDefault=true. It fires that person's own defaults, whoever wrote it.\n- A task for \"both\" gets two events.\n- Each alert event has a deterministic ID, so the two devices can never create duplicates.\n- A reconciler on whichever device opens next repairs missing or stray alerts.\n- Today always shows Overdue and Due soon, because the app cannot confirm that Google actually delivered a reminder.\n\nTHE \"SHOW ON SHARED\" FLAG stays, labelled honestly as working inside the dashboard only. A native \"Move to Home calendar\" action covers events that are genuinely joint.\n\nWHAT THE RESEARCH CHANGED ON THE WHITEBOARD.\n- The deadline alert mechanism.\n- Listing the shared Drive folder is not possible, and the \"behind 2-step verification\" assumption does not hold for app tokens.\n- ID storage moves to an encrypted vault.\n- The OAuth consent screen must be External, In production and unverified on purpose.\n\nUNCHANGED. Google Calendar is the source of truth, alerts are Calendar events and not Google Tasks, and v1 covers exactly the six requirements.\n\nCOST. $0 per month for infrastructure. About $0\u20134 per month if a paid vault is chosen.\n\nBEFORE BUILDING. A weekend of throwaway tests with the two real accounts and both phones decides the five assumptions that are still uncertain.",
+ "stack": {
+  "frontend": "React + Vite + TypeScript single-page app, installable as a PWA (manifest, plus a service worker that pre-caches the app shell only). UI: Mantine v9 (@mantine/core, @mantine/dates), one MIT dependency with plain npm upgrades. Calendar: a hand-built agenda list as the main phone view and the accessible view, plus a read-only month and week grid from @mantine/schedule pinned to an exact version. Fallback if that package proves buggy: FullCalendar v7 standard (MIT), pinned, following the v7 docs and not v6 tutorials. Dates: Day.js with the utc and timezone plugins (IANA zones). Google Identity Services script for API authorisation. Plain fetch with a Bearer token for Calendar and Drive REST calls. Never gapi.client and never the deprecated gapi.auth2. No Tailwind or shadcn mixed in. Exact versions pinned and the lockfile committed.",
+  "backend": "None in the baseline. The only server-side logic is Firestore Security Rules. Every Calendar and Drive call goes from the browser straight to Google using the signed-in person's own token. Google's servers deliver all notifications.\n\nPre-decided contingency, adopted only if Phase 0 test T2 fails: one Cloudflare Worker on the free plan (no card, limits fail closed, no cold starts, no forced runtime upgrades) with three endpoints.\n- /google/connect: exchange a code-model authorisation code and store the refresh token.\n- /google/token: return a fresh access token.\n- /google/disconnect: revoke and delete.\nIt authenticates callers with the Firebase ID token in an Authorization header, so there are no cookies and no CSRF. It verifies that token with the jose library against Google's securetoken public keys and checks aud, iss, exp and that the uid is one of the two allowlisted. It uses a SEPARATE OAuth client whose only scopes are calendar.events and calendar.calendarlist.readonly, and it refuses to store any token whose scope list contains anything else. Refresh tokens are AES-GCM encrypted with a key held as a Worker secret and stored in Workers KV. CORS is limited to the app's origin. Logs never contain tokens or request bodies. Rejected for this role: a Firebase Cloud Function on Blaze (needs a card on file, Node runtime deprecations, and cold starts of 1\u20133 s, which undermine the very cold-open problem the contingency exists to solve).",
+  "database": "Cloud Firestore on Spark (1 GiB stored, 50k reads and 20k writes per day free; two people use a tiny fraction of that). Collections: users, household, categories, tasks, documents. Realtime listeners sync tasks between the two phones within seconds.\n\nThe offline cache is the in-memory one (memoryLocalCache), not the persistent IndexedDB one. The Firestore persistent cache cannot exclude one collection, and the document index (ID holder, type, expiry, vault link) must not sit on a lost phone. Tasks reload from the network on each open; they are small.\n\nNever copied into Firestore: calendar events (they stay in Google), file bytes (they stay in Drive or the vault), and Google tokens.",
+  "hosting": "Firebase Hosting (Spark) at the default <project>.web.app domain, with an optional custom domain. Security headers are set in firebase.json: CSP (see security), HSTS, Referrer-Policy no-referrer, Permissions-Policy limited to camera only for the upload input, and frame-ancestors 'none'.\n\nThe Google Cloud project has no billing account linked, so runaway loops produce quota errors instead of bills, and the Calendar API overage charges announced for later in 2026 cannot apply silently. Source code lives in a private GitHub repo. Deploys run from the owner's machine with the Firebase CLI, and no long-lived deploy token is stored in CI.",
+  "auth": "Layer 1, app identity: Firebase Auth with the Google provider, scopes openid, email and profile (non-sensitive, so no unverified-app screen at sign-in). Uses signInWithPopup, with signInWithRedirect as the fallback for iOS standalone mode. authDomain is set to the hosting domain, so the auth iframe is same-origin; add https://<domain>/__/auth/handler as a redirect URI. Rules allow access only when request.auth.uid is one of the two Firebase UIDs (bound after the first sign-in) AND token.email is in the list AND email_verified is true AND sign_in_provider is google.com.\n\nLayer 2, Google API authorisation: the GIS token model (initTokenClient) with login_hint set to the signed-in email and include_granted_scopes=true. Scopes are requested incrementally: Calendar the first time the calendar is used, drive.file the first time Documents is used. Granted scopes are checked after every grant (hasGrantedAllScopes), because users can untick individual scopes. The access token is held in a JS variable only, never in localStorage or IndexedDB. Because requestAccessToken must run inside a user tap, every cold open shows a 'Load calendar' chip. Once the contingency Worker is adopted, Calendar tokens come silently from the Worker; Drive stays on the token model, because Documents is rarely opened."
+ },
+ "components": [
+  {
+   "name": "Dashboard PWA",
+   "responsibility": "Every screen: Today, Calendar, Tasks, Documents, Setup/Health, Settings. Merges the A, B and Home calendars into one view. Shows tasks with due dates as task chips, and never renders the Deadlines calendars' alert events, so a 'both' task appears once. Renders ALL Google-sourced text (titles, descriptions, locations, attendee names) as plain text: no HTML rendering, no dangerouslySetInnerHTML, and links only for http and https (never javascript: or data:). Invitations from strangers are an XSS vector in an app that holds Calendar and Drive tokens.",
+   "tech": "React, Vite, TypeScript, Mantine v9, Day.js"
+  },
+  {
+   "name": "App-shell service worker",
+   "responsibility": "Makes the app installable and fast to open. Pre-caches only versioned static build files. Never caches responses from googleapis.com, Firestore or Drive, and never caches file previews.",
+   "tech": "Workbox precache (shell only), web manifest"
+  },
+  {
+   "name": "Identity gate",
+   "responsibility": "Persistent Google sign-in for the app. Any account that is not allowlisted sees 'This dashboard is private' and can read nothing. Strangers can still create Firebase Auth user records, which is harmless because rules deny all data. The runbook says to delete any stray records found in the Authentication console. Blocking them outright would require Identity Platform blocking functions, which are not worth adding.",
+   "tech": "Firebase Auth (Google provider), Firestore rules"
+  },
+  {
+   "name": "Firestore + Security Rules",
+   "responsibility": "The only app-owned data, and the only server-side logic. Rules enforce the two-UID and email allowlist, field types, enums (scope, assignees, status, docType), required fields, a ban on unknown fields, and the two-level category limit (the parent's parentId must be null). Rules are tested with the emulator before every deploy.",
+   "tech": "Cloud Firestore (Spark), memoryLocalCache"
+  },
+  {
+   "name": "Google token broker (client module)",
+   "responsibility": "Wraps GIS. Requests scopes incrementally inside a user tap, checks which scopes were granted, and holds the token in memory. Sends every 401, 403 insufficient-scope or invalid_grant into one persistent banner ('Reconnect Google' or 'Permission missing: Calendar'). Keeps failed user-event writes in an in-memory queue and replays them after reconnect. Applies exponential backoff on 403 rate limits, 429 and 5xx. Shows 'Google unavailable, last loaded HH:MM' during outages. If the Worker contingency is adopted, fetches Calendar tokens from it silently.",
+   "tech": "Google Identity Services token client; optional Cloudflare Worker"
+  },
+  {
+   "name": "Calendar reader/writer (client module)",
+   "responsibility": "Fetches the visible window (default 30 days back to 120 days ahead) from A primary, B primary and Home with singleEvents=true. Refetches on open, on focus and on view change, and every 3 minutes while visible. No syncToken store and no watch channels.\n\nCreates and edits only the user's own events and Home events, always with an explicit IANA timeZone, reminders.useDefault=true and sendUpdates=none. The partner's personal events are read-only in the dashboard.\n\nThe shared view is: Home events, plus personal events whose instance OR series parent (looked up by recurringEventId and cached in memory) has showOnShared='1'. This covers modified instances that a patch to the series parent does not reach.\n\nAlso runs 'Move to Home calendar' (events.move, default-type events only), labels private events it cannot read as 'Private (details hidden)', and hands whole-series edits off to Google Calendar through the event's htmlLink.",
+   "tech": "Calendar API v3 REST"
+  },
+  {
+   "name": "Deadline alert reconciler (client module)",
+   "responsibility": "For each open task that has a due date, keeps exactly one alert event per assignee on that assignee's Deadlines calendar.\n- The event ID is deterministic, built from the task ID, the recipient and an alert version. If two devices insert at the same time, Google returns 409 and the second insert is simply ignored, so duplicates are impossible.\n- Patches the event on reschedule. Deletes it when the task is done or deleted, or when that person is unassigned. A task that is reopened or re-added bumps the version.\n- Runs after a token is available on any device. Lists both Deadlines calendars filtered by privateExtendedProperty hdKind=deadline. Deletes only events that carry hdKind=deadline and whose task is gone, done or reassigned. User events never carry hdKind.\n- Writes the per-recipient state (ok, pending or error) back to the task. A banner shows on both devices while anything is pending.",
+   "tech": "Calendar API v3 + Firestore"
+  },
+  {
+   "name": "Setup wizard + Health page (client module)",
+   "responsibility": "One-time guided setup with deep links into Google Calendar settings. The live checks are re-run on every open and shown as a banner on Today when something is red:\n- the user's own Deadlines calendar has at least one popup in defaultReminders;\n- Home has defaults set;\n- the partner's Deadlines calendar, if it is in the user's list, has EMPTY defaults (otherwise the writer gets the partner's alerts);\n- the partner's primary is readable;\n- a test write and delete on the partner's Deadlines calendar succeeds;\n- the required scopes are granted;\n- the count of pending alerts.\n\n'Send me a test pop-up' creates an event 3 minutes ahead on the user's own Deadlines calendar with EXPLICIT overrides (popup at 1 minute, email at 1 minute), records when the user confirms it arrived, then deletes it. It proves that the phone app and OS notifications work. Setup also offers to create one recurring Google event, 'Home dashboard: backup + test alert', every quarter on the user's own Deadlines calendar.",
+   "tech": "Calendar API calendarList (readonly) + events"
+  },
+  {
+   "name": "Documents module (client module)",
+   "responsibility": "For ordinary documents: on first use, requests drive.file and creates the user's own 'Home Documents \u2013 <name>' folder. Because the app created it, the folder is covered by drive.file. The folder is shared with the partner as reader (permissions.create, sendNotificationEmail=false).\n\nUploads go from the browser straight to Drive with resumable upload, using the user's own token, with progress, retry and camera/file input. Each file gets non-sensitive appProperties {hdDocId, hdType, hdHolder} so the index can be rebuilt if Firestore is lost.\n\nWrites the Firestore index entry. Files are opened through webViewLink, so Drive checks the viewer's own Google login. No thumbnails, no Picker, and the module never lists the partner's folder. 'Add by link' indexes files that were added straight in Drive. A file that has vanished or lost permission shows as 'Link unavailable', not as an error.\n\nFor IDs: a metadata-only card with an 'Open vault' link, or the hardened Drive fallback.",
+   "tech": "Drive API v3 (drive.file, uploadType=resumable)"
+  },
+  {
+   "name": "Export (client module)",
+   "responsibility": "An on-demand 'Export backup' button. It downloads JSON of tasks, categories and the document index, and also uploads tasks and categories as CSV converted to a Google Sheet in the user's own app folder, so a non-engineer can still read the tasks if the app is abandoned. It runs only when someone presses it, because there is no backend scheduler. The quarterly Google reminder prompts for it.",
+   "tech": "Browser Blob download + Drive files.create with conversion to Google Sheets"
+  },
+  {
+   "name": "Google Calendar (external): source of truth and notifier",
+   "responsibility": "Stores all events and alert events. Delivers phone pop-ups (Google Calendar mobile app with OS notifications allowed) and emails, using each person's own per-calendar defaults. Works when the dashboard is closed, its tokens have expired, or it has been abandoned.",
+   "tech": "A primary, B primary, Home, Deadlines \u2013 A, Deadlines \u2013 B"
+  },
+  {
+   "name": "E2EE vault (external, recommended for ID scans)",
+   "responsibility": "Holds the master scans of passports, licences and national IDs with client-side encryption, two-person sharing, native phone scanning apps and emergency access. The dashboard only links to it.",
+   "tech": "Proton Drive free (5 GB, shared folder) or Bitwarden Families (~$48/yr); plus an offline encrypted USB copy at home"
+  },
+  {
+   "name": "Contingency: Calendar token Worker (only if Phase 0 T2 fails)",
+   "responsibility": "Removes the per-cold-open tap by turning a stored, encrypted, Calendar-only refresh token into fresh access tokens. It never holds a Drive token and never proxies API calls. Deleting its stored entry on revoke or invalid_grant is mandatory.",
+   "tech": "Cloudflare Worker (free) + Workers KV + jose + WebCrypto AES-GCM; second OAuth client (Calendar scopes only)"
+  },
+  {
+   "name": "Runbook (one page, linked from Settings and stored as a vault secure note)",
+   "responsibility": "Covers:\n- Manual Google setup, and why the consent screen is deliberately unverified and must never be returned to Testing or sent for verification.\n- Where every asset physically lives: Home calendar in A's account, each person's Drive folder in their own account, IDs in the vault.\n- Lost phone: revoke the Google session, sign out in Firebase.\n- Separation: unshare calendars and folders, remove the UID from the rules, vault split, export.\n- Death or incapacity: Inactive Account Manager, vault emergency access.\n- Quarterly backup and test-alert day.\n- Maintenance target: under 1 hour per month.",
+   "tech": "Markdown page"
+  }
+ ],
+ "data_model": [
+  {
+   "entity": "UserProfile",
+   "stored_in": "Firestore users/{uid}",
+   "fields": [
+    "uid (Firebase UID; one of the two in the rules)",
+    "email",
+    "role: 'A' | 'B'",
+    "displayName",
+    "initials (always shown together with colour)",
+    "colorToken",
+    "timeZone (IANA)",
+    "defaultAlertTime ('09:00', used for date-only deadlines)",
+    "primaryCalendarId (= email)",
+    "deadlinesCalendarId",
+    "docsFolderId (Drive ID of own app-created folder, nullable)",
+    "setupChecks {consentInProduction, sharesAccepted, phoneAppNotifications, twoSvPasskey, inactiveAccountManager} (self-attested booleans)",
+    "lastTestPopupConfirmedAt",
+    "updatedAt"
+   ],
+   "notes": "No Google tokens. Both people can read both profiles, because everything is mutually visible by design. A user can write only their own profile."
+  },
+  {
+   "entity": "HouseholdSettings",
+   "stored_in": "Firestore household/main",
+   "fields": [
+    "homeCalendarId",
+    "homeCalendarOwner: 'A'",
+    "members {A: uid+email, B: uid+email} (informational only)",
+    "idStorageMode: 'vault' | 'drive'",
+    "vaultUrl",
+    "renewalLeadDays {passport: 270, nationalId: 180, drivingLicence: 60, insurance: 30, other: 30}",
+    "pollSeconds: 180",
+    "schemaVersion"
+   ],
+   "notes": "Authorisation is never taken from this document. The allowlist lives only in firestore.rules, so editing this document cannot let a third person in."
+  },
+  {
+   "entity": "Category",
+   "stored_in": "Firestore categories/{id}",
+   "fields": [
+    "id",
+    "name",
+    "emoji (single plain character, optional)",
+    "parentId (null = top level; otherwise must be a top-level category)",
+    "sortOrder (fractional number)",
+    "archivedAt (nullable)",
+    "createdBy",
+    "updatedAt"
+   ],
+   "notes": "One shared tree used by all three lists. The list (Mine, Partner's or Shared) is a filter on tasks, not a property of the category. Depth is capped at 2 in both the rules and the UI. Deleting or archiving a category moves its tasks to the parent, or to Uncategorised if it was top level, in one batched write; it never cascade-deletes. Starter set: Home, Money, Admin, Health, each with 2\u20133 sub-categories, plus Admin > Documents for renewal tasks. No tags in v1."
+  },
+  {
+   "entity": "Task",
+   "stored_in": "Firestore tasks/{id}",
+   "fields": [
+    "id",
+    "title",
+    "notes (plain text)",
+    "list: 'A' | 'B' | 'shared'",
+    "assignees: ['A'] | ['B'] | ['A','B']",
+    "categoryId (nullable; may point at either level)",
+    "dueDate ('YYYY-MM-DD', nullable, never converted between time zones)",
+    "dueTime ('HH:mm', nullable)",
+    "timeZone (IANA, copied from the creator)",
+    "status: 'open' | 'done'",
+    "completedAt, completedBy",
+    "sourceDocId (set for renewal tasks spawned by a document)",
+    "createdBy, createdAt, updatedAt",
+    "sortOrder",
+    "alerts: map 'A'|'B' -> {calendarId, eventId, version, state: 'ok'|'pending'|'error', lastError, syncedAt}",
+    "repeat: reserved, always null in v1"
+   ],
+   "notes": "'list' says where a task lives; 'assignees' says who must do it. On a personal list the assignee is always the owner, so the assignee picker appears only on Shared. 'Both' means a joint task that is done once by either person, with completedBy shown ('Done by B, 2 h ago'). If each person must do it, create two tasks. The first v1.1 item is preset recurrence (a restricted subset of the RRULE recurrence format, with the next instance created on completion), which fits into the reserved repeat field without migrating data. No subtasks or checklists in v1."
+  },
+  {
+   "entity": "DeadlineAlertEvent (derived)",
+   "stored_in": "Google Calendar 'Deadlines \u2013 A' / 'Deadlines \u2013 B'",
+   "fields": [
+    "id: deterministic base32hex string derived from taskId + recipient + 'v' + version",
+    "summary: 'Due: <task title>' (renewals: 'Renew <holder>'s <docType>'; never document numbers)",
+    "start: dueDate + dueTime in the task's timeZone; date-only tasks use the assignee's defaultAlertTime in the assignee's zone; end = start + 15 min; always TIMED, never all-day",
+    "reminders.useDefault = true",
+    "transparency: 'transparent'",
+    "extendedProperties.private {hdKind: 'deadline', hdTaskId, hdFor: 'A'|'B'}",
+    "description: dashboard deep link only",
+    "written with sendUpdates=none"
+   ],
+   "notes": "One event per assignee, so a 'both' task has two. These events are derived copies of Firestore tasks owned by the app and can always be rebuilt, so duplicating them is harmless. Deterministic IDs stop the two devices from creating duplicates. If an ID was deleted earlier and Google refuses to reuse it, the version is bumped; Phase 0 T7 confirms this. Reminder offsets that are already in the past when an event is created never fire. That is why the recommended defaults include a popup at 0 minutes (at the due time), and why the task editor warns when the due time is less than 1 hour away."
+  },
+  {
+   "entity": "CalendarEvent (Google; never copied)",
+   "stored_in": "Google Calendar: A primary, B primary, Home",
+   "fields": [
+    "native Google fields",
+    "extendedProperties.private.showOnShared = '1' (dashboard-only shared-view flag, set only by the owner)",
+    "visibility (read in order to label private events the viewer cannot see)",
+    "recurringEventId (used to look up the series flag)"
+   ],
+   "notes": "Held in browser memory for the session only, and never written to Firestore or browser storage. User events carry no hdKind marker, so the reconciler can never delete them. Private extended properties are readable by anyone who can read that calendar (Phase 0 T4 verifies this), so they hold flags only and never sensitive text. Fallback if T4 fails: use a shared extended property, which behaves the same on events without attendees."
+  },
+  {
+   "entity": "DocumentRecord",
+   "stored_in": "Firestore documents/{id}",
+   "fields": [
+    "id",
+    "title (generic, e.g. 'A \u2013 Passport')",
+    "docType: passport | nationalId | drivingLicence | insurance | lease | warranty | medical | vehicle | tax | other",
+    "isIdentity (true for passport, nationalId, drivingLicence)",
+    "holder: 'A' | 'B' | 'both'",
+    "categoryId (optional)",
+    "location: 'vault' | 'drive' | 'offline'",
+    "link (vault item URL, or Drive webViewLink)",
+    "driveFileId (nullable), driveOwner ('A'|'B')",
+    "expiryDate ('YYYY-MM-DD', nullable)",
+    "renewalLeadDays (default from household settings)",
+    "renewalTaskId (nullable)",
+    "lostOrStolenNote (who to call; free text, no numbers)",
+    "createdBy, createdAt, updatedAt"
+   ],
+   "notes": "This index replaces listing Drive folders, so it does not matter that drive.file cannot see the other person's files. It is held only in the memory cache, never in IndexedDB. Never stored anywhere, including file names, appProperties and calendar text: document numbers, dates of birth, MRZ lines (the machine-readable lines on a passport), national ID or tax numbers, PINs, recovery codes. Setting an expiry date creates or updates ONE ordinary renewal task for the holder: due expiry minus lead days, category Admin > Documents, alert through the normal reconciler, and it can be ticked off."
+  },
+  {
+   "entity": "DocumentFile",
+   "stored_in": "Vault (recommended for IDs); Google Drive 'Home Documents \u2013 <owner>' folder (ordinary documents, or IDs in fallback mode)",
+   "fields": [
+    "Drive: fileId, name '<holder> \u2013 <type> \u2013 <year>', parent = the owner's app-created folder, appProperties {hdDocId, hdType, hdHolder}",
+    "Vault: item or folder shared between the two people inside the vault"
+   ],
+   "notes": "The uploader owns the file, and it uses their own 15 GB. The partner gets READER access through the folder share and opens files under their own Google login. The dashboard never proxies, caches, thumbnails or previews files. Drive trash empties after 30 days, so Drive is not a backup. ID master scans also go on an offline encrypted USB copy."
+  },
+  {
+   "entity": "GoogleAccessToken",
+   "stored_in": "Browser memory only (baseline). Contingency: encrypted refresh token in Workers KV, Calendar scopes only",
+   "fields": [
+    "access_token",
+    "expiresAt",
+    "grantedScopes"
+   ],
+   "notes": "Baseline: closing or killing the app discards the token, so a tap is needed on the next cold open. Contingency: the key is the Firebase uid, the value is AES-GCM ciphertext with the uid bound as additional authenticated data, the key is a Worker secret, the entry is deleted on revoke or invalid_grant, and the Worker refuses to store any scope beyond calendar.events and calendar.calendarlist.readonly."
+  }
+ ],
+ "google_setup": {
+  "oauth": "One Google Cloud project, which is also the Firebase project, so there is one consent screen. NO billing account.\n\nConsent screen:\n- User type External. Internal is impossible for personal @gmail.com accounts, and buying Workspace is not justified.\n- Set publishing status to 'In production' BEFORE anyone consents for real. In Testing, consent and offline tokens expire 7 days after granting, and tokens minted in Testing keep that expiry. If anyone consented during Testing, revoke it at myaccount.google.com/permissions and consent again.\n- Leave the app unverified on purpose, under the personal-use exception for apps with fewer than 100 users.\n- No logo or brand assets; uploading a logo triggers brand verification.\n- Do not churn throwaway test accounts on this project; the 100-user cap for unverified apps counts over the project's whole lifetime.\n\nWhere the warning appears (corrected): the 'Google hasn't verified this app' screen appears when the sensitive Calendar scope is first requested, NOT at sign-in. Sign-in asks only for openid, email and profile. Each person clicks 'Advanced > Go to <domain>' once.\n\nOAuth clients:\n- Client 1 (Web): used by Firebase Auth and by the GIS token client. Authorised JavaScript origins: https://<domain>, plus http://localhost:5173 during development only. Redirect URI: https://<domain>/__/auth/handler. No client secret is used in the browser.\n- Client 2 (Web): ONLY if the Worker contingency is adopted. Calendar scopes only, its secret held as a Worker secret. A separate client means a separate grant, so the stored token can never inherit drive.file through incremental authorisation.\n\nAPIs: enable only the Calendar API and the Drive API, plus the Firebase-required ones (Identity Toolkit, Token Service, Firestore). Restrict the Firebase web API key to the hosting referrer and to those Firebase APIs.\n\nAfter every grant, check the granted scopes and disable only the affected feature. Never call prompt=consent in a loop: each account allows about 100 live refresh tokens per client, and the oldest is dropped silently.\n\nThe runbook says: 'Unverified is intentional. Do not submit for verification, do not add a logo, never switch back to Testing.'\n\nRe-verify the tier of each scope on the Console's Data Access page before launch. The researchers could not fetch Google's primary documentation pages.",
+  "scopes": [
+   "openid, email, profile: Firebase sign-in only. Non-sensitive, no warning screen.",
+   "https://www.googleapis.com/auth/calendar.events: read and write events on every calendar the user can access (own primary, partner primary, Home, both Deadlines calendars). Includes events.move (Phase 0 T4). Sensitive, so the unverified screen cannot be avoided: calendar.app.created cannot read the partner's primary.",
+   "https://www.googleapis.com/auth/calendar.calendarlist.readonly: find calendar IDs and read the user's own defaultReminders for the health checks, including that the partner's Deadlines calendar is silent. No write access: notification defaults are set by hand with guided deep links. Fallback if this scope's tier or behaviour disappoints: users paste the calendar IDs in Setup, at the cost of the automated checks.",
+   "https://www.googleapis.com/auth/drive.file: requested only the first time Documents is opened. Non-sensitive. Covers only the user's own app-created folder and the files the app uploaded into it.",
+   "NOT requested, ever: calendar (full); calendar.acls (sharing is done by hand); calendar.calendarlist write; calendar.app.created; drive and drive.readonly (restricted, and a token holding either is a master key to both Drives, IDs included, that is never challenged for 2SV); any Gmail scope; Google Tasks (its API drops the time of a due date)."
+  ],
+  "calendars": "Created and shared by hand in the Google Calendar web UI, about 20 minutes, following the Setup checklist.\n\n1. Home: a secondary calendar created by A and shared with B as 'Make changes and manage sharing'. Its data physically lives in A's account (runbook).\n2. A primary and B primary: each shared with the other as 'See all event details' (reader). Household rule: do not mark events Private, because reader access shows them only as 'busy'. The dashboard labels any it meets. If a technical guarantee of full details both ways is wanted, upgrade to 'Make changes to events'; that also lets each person edit or delete the other's events in Google's apps. The dashboard treats the partner's personal calendar as read-only either way. The July 2026 change that applies visibility to the whole recurring series was announced for Workspace; check whether it reaches consumer accounts.\n3. Deadlines \u2013 A (owned by A) and Deadlines \u2013 B (owned by B): each shared with the partner as 'Make changes to events', so either device can write or repair alerts for either person.\n4. Both people accept the share emails. New shares can take hours to work through the API, and a 410 on an old sync right after sharing changes is expected; the app does not use syncToken, so it just refetches.\n\nNotification defaults, set by each person for themselves, because defaults are per user and newly accepted shared calendars reportedly start with notifications off:\n- Own Deadlines: popup 1 day before, popup 1 hour before, popup at the start (0 min), email 1 day before. That is 4 of the 5 allowed; popup and email only.\n- Home: their own choice (suggested popup 30 min). It must be set.\n- Partner's Deadlines: NO notifications, and hide it from the list.\n- Partner's primary: none.\n\n'Show on shared' has two actions:\n(a) the toggle 'Also show in Shared view (dashboard only)' sets extendedProperties.private.showOnShared='1' on the owner's event (on the series parent for recurring events). The flag never appears in Google's own apps.\n(b) 'Move to Home calendar' calls events.move: the event then appears on Home in every Google client, and each person's Home defaults apply (the health check confirms they are set). It leaves the personal calendar and works only for eventType=default.\nNo duplicate copies, and no inviting the Home calendar as an attendee (invitation emails, guest-list wipe risk, reported flakiness).\n\nSync: no watch channels. Windowed refetch with singleEvents=true on open, focus and view change, and every 180 s while visible. That is a few thousand requests a day, far below quota.",
+  "drive": "No shared drives (Workspace only) and no service account (no My Drive storage quota on consumer accounts).\n\n- On first use of Documents, each person's own session requests drive.file. It creates 'Home Documents \u2013 <name>' in that person's My Drive. Because the app created it, drive.file covers it. The session then shares it with the partner as reader (permissions.create, sendNotificationEmail=false). Phase 0 T5 confirms this works under drive.file.\n- Uploads: resumable, browser to Drive, with the uploader's own token; progress bar, retry, camera or file picker. HEIC files are stored as-is and opened in Drive's viewer. No file bytes ever touch Firebase.\n- The Firestore index is the shared catalogue. The app never calls files.list on the partner's folder, because drive.file is per user and per file, so the partner's app token cannot see those files. The partner opens files through webViewLink under their own Google login.\n- No Picker (minimum size 566x350, breaks in in-app webviews, grants one file at a time). Files added directly in Drive are indexed with 'Add by link'.\n- No thumbnails or previews in the app.\n\nIDs:\n- vault mode (recommended): nothing goes into Drive.\n- drive mode (fallback): an 'IDs' subfolder in each holder's own app folder; both accounts must have passkeys; offline encrypted USB copy; recorded as an accepted risk.\n\nIf either person enrols in Google's Advanced Protection Program, re-test Drive and Calendar access first, because it can block unverified apps.",
+  "notifications": "Who is alerted: person P is alerted for a deadline if and only if an alert event exists on 'Deadlines \u2013 P'. It fires P's own defaults for that calendar, whoever wrote the event and from whichever device.\n- Assigned A: one event on Deadlines \u2013 A.\n- Assigned B: one event on Deadlines \u2013 B.\n- Assigned both: one event on each calendar.\n- Document renewal tasks follow the same rules, assigned to the holder.\nThe app never writes per-event reminder overrides for alerts. Overrides apply only to the user whose token wrote them.\n\nTiming:\n- Timed tasks start at the due time.\n- Date-only tasks start at the assignee's defaultAlertTime (09:00) in their zone.\n- Always timed events, because all-day events created through the API reportedly receive the timed defaults, and their offsets count from midnight.\n- Offsets already in the past at creation never fire. With the recommended defaults, a task created 30 minutes before its due time still gets the 0-minute popup; the editor warns when the due time is less than 1 hour away.\n\nDelivery: the Google Calendar mobile app must be installed with OS notifications allowed (on iOS, the alert style is set in device Settings), and email goes to Gmail. There is no SMS (ended 2019) and no web push in v1.\n\nVerification, because the app cannot confirm delivery:\n(1) Phase 0 T1 proves the cross-writer path on both phones.\n(2) The Setup test pop-up uses explicit short overrides, so it does not fall into the past-offset trap.\n(3) The health check reads defaults on every open, including that the partner's Deadlines calendar is silent.\n(4) A quarterly Google recurring reminder prompts a re-test and an export.\n(5) Today always lists Overdue and Due soon for both people, whatever Google does.\n\nFallback if T1 fails: when the assignee next opens the app, their own client patches reminder overrides onto their own alert events with their own token. This is a weaker guarantee."
+ },
+ "flows": [
+  {
+   "name": "One-time setup and connecting Google",
+   "steps": [
+    "Account hardening, which gates go-live. On both Google accounts: 2-Step Verification plus a passkey, recovery options checked, Inactive Account Manager naming the partner. Passkeys or 2FA also on GitHub, and on the Firebase/GCP owner account, because each can deploy code that runs with both people's tokens. Install the Google Calendar app on both phones and allow notifications.",
+    "The owner creates the Firebase project (Spark, no billing). Consent screen: External, no logo, publish to In production. Configures the Web OAuth client origins and the /__/auth/handler redirect, restricts the API key, sets authDomain to the hosting domain, and deploys the app with the CSP in Report-Only mode and rules that allow the two emails.",
+    "Calendar setup in the Google Calendar web UI, following the checklist: A creates Home and Deadlines \u2013 A; B creates Deadlines \u2013 B. Sharing as specified. Both accept the share emails. Each person sets their own notification defaults and hides the partner's Deadlines calendar.",
+    "Each person opens the app and taps 'Sign in with Google', which asks for email only, so no warning appears. Then they tell the owner their Firebase UID, shown in Settings. The owner redeploys the rules with both UIDs added to the email check.",
+    "Setup: 'Connect Google Calendar'. The GIS popup shows the unverified screen once; tap Advanced, then Go to <domain>, then grant. The app checks the granted scopes; if one was unticked, it explains which feature stops working and offers to grant again.",
+    "The app lists calendars (readonly), auto-matches Home, own Deadlines, partner primary and partner Deadlines by name, and the user confirms. The IDs are saved.",
+    "Health checks run, each a green or red row with 'How to fix': own Deadlines has a popup default; Home has defaults; the partner's Deadlines is silent; the partner's primary is readable; a write and delete on the partner's Deadlines succeeds.",
+    "'Send me a test pop-up': an event 3 minutes ahead with 1-minute popup and email overrides. The user confirms both arrived and the event is deleted. Then 'Create quarterly backup + test reminder' adds one recurring Google event on the user's own Deadlines calendar.",
+    "The PWA install hint: 'Share, then Add to Home Screen' on iOS. The user opens the installed app and signs in again, because iOS keeps the installed app's storage separate from Safari's."
+   ]
+  },
+  {
+   "name": "Cold open and reconnect (the honest daily experience)",
+   "steps": [
+    "The user opens the installed app after the phone killed it. The Firebase session persists, so Today immediately shows tasks, Overdue, Due soon and documents expiring soon from Firestore.",
+    "Baseline: the calendar section shows a 'Load calendar' chip, because the in-memory Google token is gone. One tap opens the GIS popup, which usually closes itself because consent already exists. Events load, the reconciler runs, and pending alerts are flushed.",
+    "With the Worker contingency adopted: the app sends its Firebase ID token to /google/token, receives a Calendar access token silently, and events appear with no tap.",
+    "On 401, revoke or invalid_grant: a persistent 'Reconnect Google' banner appears. Queued user-event writes stay in memory and replay after reconnect. Alert states stay 'pending' in Firestore, so either device can finish them later.",
+    "On a Google outage: 'Google Calendar unavailable, last loaded HH:MM'. Tasks keep working. Backoff on retries."
+   ]
+  },
+  {
+   "name": "Adding a personal event and showing it on the shared view",
+   "steps": [
+    "A taps '+' then Event. Calendar defaults to 'Mine (A)', with Home as the alternative. A enters title, time (or all-day), location and notes, and turns on 'Also show in Shared view (dashboard only)'. Helper text: 'Won't appear on Home in the Google Calendar app; use Move to Home for that.'",
+    "The app calls events.insert on A's primary with an explicit timeZone, reminders.useDefault=true, sendUpdates=none and extendedProperties.private.showOnShared='1'. If the token is missing, the write is queued until the user taps Load calendar.",
+    "On B's next focus or poll (at most about 3 minutes), B's token reads A's primary. The event shows under All and A with A's initials, and under Shared because the flag is set.",
+    "For a recurring event, the flag is set on the series parent. The shared view checks the instance flag OR the parent's flag, so modified instances still show.",
+    "If the plan becomes joint: 'Move to Home calendar' calls events.move. A confirmation explains that the event leaves A's calendar and appears on Home in every Google app, with each person's Home notifications. Only offered for default-type events.",
+    "The dashboard offers A no way to edit B's personal events. 'Edit series' opens Google Calendar."
+   ]
+  },
+  {
+   "name": "Adding a task with a sub-category and a deadline",
+   "steps": [
+    "B taps '+' then Task: 'Renew car insurance', list Shared. Category picker: recently used first, then the two-level tree, with inline 'New sub-category' (no third level is offered). B picks Money > Insurance.",
+    "Assignee (Shared only): Both. Due 15 Dec 17:00. Preview line: 'Alerts: A and B, via Google Calendar (popup + email)'.",
+    "Firestore write passes the rules (allowlist, types, category depth) with alerts {A: pending v1, B: pending v1}. A's phone shows the task within seconds.",
+    "B's device, which has a token, inserts two events with deterministic IDs, on Deadlines \u2013 A and on Deadlines \u2013 B: 'Due: Renew car insurance', 17:00\u201317:15 in the task's zone, useDefault=true, transparent, sendUpdates=none, hdKind=deadline, hdTaskId, hdFor. States become 'ok'. If A's device runs the reconciler at the same moment, its duplicate insert gets a 409 and is ignored.",
+    "Failures leave the state pending or error. Both devices show '2 alerts not yet on Google Calendar: tap to sync'.",
+    "Edits: changing the due date patches both events. Changing Both to A deletes the event on Deadlines \u2013 B. Completing or deleting the task deletes both events and records completedBy. Reopening the task bumps the version and creates fresh events.",
+    "On every open with a token, the reconciler recreates missing alerts (for example ones deleted by hand in Google Calendar) and deletes hdKind=deadline events whose task is gone, done or reassigned."
+   ]
+  },
+  {
+   "name": "Adding an ID document (vault mode, with Drive fallback) and an ordinary document",
+   "steps": [
+    "A scans the passport in the Proton Drive or Bitwarden phone app into the shared vault folder or collection. The image never touches the dashboard, Firebase or Google.",
+    "Dashboard: Documents, Add, 'Identity (stored in vault)'. Holder A, type Passport, expiry 2031-04-02, vault link, a 'lost or stolen: who to call' note. The form says 'Never type the passport number here' and has no field for it.",
+    "Save writes documents/{id} (location vault, isIdentity true) and creates ONE renewal task: 'Renew A's passport', assigned to A, due expiry minus 270 days at 09:00, category Admin > Documents. Its alert goes onto Deadlines \u2013 A through the normal reconciler.",
+    "The card shows type icon, holder initials, an expiry countdown, 'Open in vault' and the note. No image anywhere. Documents inside their lead time also appear on Today.",
+    "Drive fallback for IDs, or ordinary documents (lease, insurance): Add, then 'Upload to Drive'. The first time, the app requests drive.file, creates 'Home Documents \u2013 A' and shares it with B as reader. Resumable upload from the browser with progress and retry. The file is named '<holder> \u2013 <type> \u2013 <year>' with appProperties {hdDocId, hdType, hdHolder}. The index stores driveFileId and webViewLink.",
+    "B taps 'Open in Drive' and Drive's viewer opens under B's own account. B's dashboard reads only the Firestore index. A file that has vanished shows as 'Link unavailable'."
+   ]
+  },
+  {
+   "name": "A deadline reminder firing",
+   "steps": [
+    "14 Dec 17:00: Google's servers evaluate each alert event against its owner's defaults. B's phone gets a Google Calendar popup and Gmail gets the email. The same happens independently for A from Deadlines \u2013 A.",
+    "15 Dec: popup at 16:00 (1 hour before) and at 17:00 (at the due time). None of this involves the dashboard, its tokens or Firebase.",
+    "Whoever does it opens the dashboard, from the description deep link or from Today, and ticks the task. completedBy is recorded and the alert events are deleted, so no further reminders fire.",
+    "If nobody ticks it, after 17:00 the task turns red under Overdue for both people. This is the safety net, because Google's delivery cannot be confirmed.",
+    "Silent-failure path: someone removes their defaults or turns off phone notifications. The health check banner appears on their next open, and the quarterly test reminder catches the rest."
+   ]
+  },
+  {
+   "name": "Lost phone, separation, death (runbook)",
+   "steps": [
+    "Lost phone: myaccount.google.com, Security, Your devices: sign out that phone. Revoke the app at myaccount.google.com/permissions; this also invalidates any Worker-held token, and the Worker deletes it on invalid_grant. If the vault app was unlocked, rotate the vault master password. Nothing sensitive is cached in the app on the phone.",
+    "Separation: remove the leaving person's UID and email from firestore.rules and redeploy. Each person revokes the app. Unshare the primaries and both Deadlines calendars. Home lives in A's account: A exports it as .ics for B, then removes B. Each person keeps the Drive files they own and unshares their folder. B finds orphaned files with Drive search 'is:unorganized owner:me'. Vault: move each person's ID items to a personal vault. Use Export backup to hand over tasks.",
+    "Death or incapacity: Inactive Account Manager (set during setup) and the vault's emergency access hand data to the partner. The runbook, kept as a vault secure note, lists where every asset lives."
+   ]
+  }
+ ],
+ "ui": {
+  "navigation": "Phone (primary): a bottom tab bar with four tabs of at least 44 px (Today, Calendar, Tasks, Docs), a floating '+' (Task or Event), and an avatar menu at top right (Setup and Health, Settings, Export, Runbook, Sign out). Desktop and tablet: a left sidebar with search; Today; Calendar (Shared, A, B, All); Tasks (Mine, Partner's, Shared, then the collapsible two-level category tree); Documents; Setup and Health. A banner area at the top of Today and Calendar holds persistent banners for 'Load calendar', 'Reconnect Google', 'N alerts pending' and failed health checks; they never auto-dismiss. No command palette in v1.",
+  "screens": [
+   "Sign-in: one 'Sign in with Google' button. Non-allowlisted accounts see 'This dashboard is private.'",
+   "Setup and Health: a wizard plus a permanent page of green, amber and red rows: consent In production (self-attested); calendars matched; own Deadlines and Home defaults (read live); partner Deadlines silent (read live); partner read/write test; scopes granted; phone notifications confirmed by test pop-up (with date); 2SV and passkey; Inactive Account Manager; documents folder; vault link. Buttons: 'Send me a test pop-up', 'Create quarterly reminder'. Each row has 'How to fix'.",
+   "Today: Overdue (red), Due today, Next 7 days, with assignee initials and an alert-state icon. Today's events across A, B and Home with owner badges (the 'Load calendar' chip until a token exists). Documents expiring within their lead time. Banners.",
+   "Calendar: agenda list by default on phones (also the accessible view); month and week grid on desktop. Filter chips: Shared (Home plus flagged), A, B, All. Fixed person colours always paired with initials. Tasks with due dates shown as chips; alert events from the Deadlines calendars never shown. 'Private (details hidden)' blocks labelled.",
+   "Event sheet: title, calendar (Mine or Home only), date, time or all-day, location, notes, all displayed as plain text. Toggle 'Also show in Shared view (dashboard only)' on own events only. 'Move to Home calendar'. 'Open in Google Calendar' for series edits and for creating recurring events.",
+   "Tasks: Mine / Partner's / Shared segmented control. Smart filters: Assigned to me, Overdue, Upcoming, No date. Grouped by category, then sub-category, with collapsible headers. Each row: 44 px checkbox, title, due chip, assignee initials, alert icon (ok, pending or error). Completed rows show 'Done by B, 2 h ago'.",
+   "Task editor (bottom sheet on phones): title; list; two-level category picker with recents and inline create; assignee (Shared only: A, B or Both); due date chips (Today, Tomorrow, Pick) plus optional time; notes; alert preview line; warning when due in less than 1 hour.",
+   "Category manager: create, rename, emoji, reorder, archive. Delete asks where the tasks should go (parent or Uncategorised). Never more than two levels.",
+   "Documents: cards grouped by holder, with an Identity section first. Each card: type icon, title, expiry badge (green; amber inside lead time; red expired), 'Open in vault' or 'Open in Drive', lost-or-stolen note, link to its renewal task. Never a thumbnail. Add: Identity (vault link), Upload to Drive, Add by link. Upload progress and retry.",
+   "Settings: profile (initials, colour, time zone, default alert time, Firebase UID shown for setup); Google connection with granted scopes and Reconnect/Disconnect; Export backup (JSON plus Google Sheet); links to the runbook and security checklist; About ('This app is intentionally unverified')."
+  ],
+  "visual_language": "Notion-like through restraint, without copying any Notion asset.\n- Type: Inter or the system UI stack, 15\u201316 px body, three or four sizes (about 28/20/16/13), line-height about 1.55.\n- Surfaces: warm off-white with hairline borders, a 4/8 px spacing grid, generous whitespace, almost no shadows.\n- Colour: one accent plus three fixed identity colours (A, B, Shared/Home). Ownership is never shown by colour alone; initials always accompany it.\n- An optional plain emoji character on each category and sub-category.\n- About 12 CSS-variable tokens (surface, surface-muted, border, text, text-muted checked at 4.5:1 or better, accent, person-a, person-b, shared, warning, danger, focus), with dark mode from day one via prefers-color-scheme.\n- Accessibility: 44 px touch targets, WCAG 2.2 AA (4.5:1 text, 3:1 UI components), prefers-reduced-motion respected.\n- Calm empty states ('Nothing due today').\n- Problem banners are persistent but calm.\n- No images of identity documents anywhere.",
+  "libraries": "Mantine v9: @mantine/core and @mantine/dates, plus @mantine/schedule for the month and week grids only, read-only, no drag-and-drop. All exact versions pinned. Day.js with utc and timezone plugins. Firebase JS SDK (auth and firestore only). Google Identity Services script. Workbox (shell only). Fallback calendar grid: FullCalendar v7 standard (MIT), following the v7 docs. Contingency Worker only: jose. Not used: Tailwind, shadcn, Radix, any RRULE library, drag-and-drop, command palette, analytics, ads, third-party fonts or runtime CDNs beyond Google's auth scripts. Run an axe accessibility check before launch."
+ },
+ "security": [
+  "Ranked threat model.\n(1) Phishing or takeover of either Google account. This exposes both calendars by design, plus ordinary Drive documents. Mitigation: mandatory 2SV plus passkeys, and IDs kept out of Google in vault mode.\n(2) XSS or a supply-chain compromise in the app. This could steal an in-memory token holding calendar.events and drive.file. Mitigation: strict CSP, plain-text rendering of all Google content, few pinned dependencies.\n(3) Takeover of the GitHub, Firebase or GCP owner account, or Cloudflare if the Worker is adopted, any of which could deploy malicious JS. Mitigation: passkeys or 2FA on all of them, deploys from the owner's machine, no CI deploy token.\n(4) A lost phone. Mitigation: no Google token persisted, no ID metadata in IndexedDB, Google session revocation.\n(5) Separation. Full mutual access is by design; the runbook covers the steps.",
+  "Baseline stores no Google refresh tokens anywhere: access tokens are in memory only. If the Worker contingency is adopted, its stored token is Calendar-only by construction: a separate OAuth client, a refusal to store any token with extra scopes, AES-GCM encryption with the uid bound to the ciphertext and the key in a Worker secret, deletion on revoke or invalid_grant. It is never a Drive token.",
+  "Least-privilege scopes: openid/email/profile, calendar.events, calendar.calendarlist.readonly, drive.file, each requested incrementally inside a user tap. Never full calendar, calendar.acls, calendarlist write, drive, drive.readonly, or Gmail scopes. 2SV protects interactive sign-ins, not app tokens, which is why the broad Drive scopes are refused.",
+  "Firestore rules are the security boundary. Access requires request.auth.uid to be one of the two UIDs AND token.email to be one of the two addresses AND email_verified AND sign_in_provider 'google.com'. Default deny. Rules also check types, enums, required fields, no unknown fields and category depth 2. They are emulator-tested before each deploy. The Firebase web config is public by design; the API key is restricted to the hosting referrer and the Firebase APIs.",
+  "CSP. Ship it as Content-Security-Policy-Report-Only through Phase 0\u20131, then enforce once the iOS standalone sign-in tests show zero violations. Re-check against the current Firebase and GIS CSP guidance.\n- default-src 'self'\n- script-src 'self' https://accounts.google.com/gsi/client https://apis.google.com\n- style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style (inline styles allowed because Mantine injects CSS variables; scripts stay strict)\n- connect-src 'self' https://www.googleapis.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://accounts.google.com/gsi/ (add the Worker origin only if adopted)\n- frame-src 'self' https://accounts.google.com (authDomain is the hosting domain, so the Firebase auth iframe is 'self'; if the default <project>.firebaseapp.com authDomain is kept, add it)\n- img-src 'self' data: https://lh3.googleusercontent.com\n- object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'\nAlso HSTS and Referrer-Policy no-referrer.",
+  "Untrusted content: event titles, descriptions, locations and attendee names can come from strangers' invitations. Render them as plain text only. Never use dangerouslySetInnerHTML. Link only http and https URLs and open them with rel=noopener.",
+  "IDs: an E2EE vault is the recommended home. The dashboard holds only holder, type, expiry, the vault link and a 'who to call' note. Consumer Drive is AES-256 at rest with Google-held keys and has no client-side encryption (that is Workspace Enterprise only); the design says so plainly. In Drive fallback mode: each holder owns their own files, no thumbnails, the app never reads ID bytes, passkeys are mandatory, and an offline encrypted USB backup is kept.",
+  "Data minimisation everywhere (Firestore, file names, appProperties, calendar titles and descriptions, reminder emails): never document numbers, dates of birth, MRZ lines, national ID or tax numbers, PINs or recovery codes. Alerts appear on lock screens and in inboxes, so titles stay generic.",
+  "Caching: the service worker pre-caches only the app shell. Firestore uses the in-memory cache, so nothing persists in IndexedDB. No Calendar or Drive data in localStorage; localStorage holds only view preferences, each access wrapped in try/catch. No thumbnails or previews.",
+  "Integrity of Google data: every app write uses sendUpdates=none, so no invitation emails go out. Alert events carry hdKind=deadline and deterministic IDs. The reconciler deletes ONLY hdKind=deadline events whose task is gone, done or reassigned, never user events. The partner's personal calendar is read-only in the UI.",
+  "No failure is silent: every Google failure path produces a persistent banner or badge (Load calendar, Reconnect, Permission missing, Alerts pending, health red). The test pop-up and quarterly reminder verify delivery. Today lists Overdue items whatever Google does.",
+  "Google project hygiene: no billing account; exact origins; no logo; In production and unverified on purpose; no prompt=consent loops; no test-account churn. Re-check the Calendar pricing and quota pages when the 2026 billing goes live.",
+  "Backups: Firestore on Spark has no managed export, so the quarterly Google reminder prompts 'Export backup' (JSON plus a Google Sheet), a Google Takeout of calendars, a vault export and a refresh of the USB copy. Exports contain no tokens. Drive appProperties allow the document index to be rebuilt."
+ ],
+ "cost_per_month": "Infrastructure costs $0 per month, with no card on file:\n- Firebase Spark (Hosting, Auth, Firestore within the free quotas).\n- Calendar and Drive APIs, at a few thousand calls a day. The project has no billing account, so it cannot be billed.\n- Drive storage, inside each person's free 15 GB.\n\nOptional:\n- Custom domain, about $1/month ($10\u201315/year).\n- ID vault: Proton Drive free at $0, or Bitwarden Families at about $48/year (about $4/month for both). Re-check vendor prices, which moved during 2026.\n- An encrypted USB stick, about $15 one-off.\n- Worker contingency, if adopted: Cloudflare Workers and KV free plan at $0, no card.\n\nNot needed: Firebase Blaze, Cloud Functions, a VPS, Google Workspace, Google verification, or a CASA security assessment.\n\nTotal: about $0\u20135/month.",
+ "risks": [
+  "HIGHEST, cold-open friction. A token held only in memory is lost whenever iOS or Android kills the installed app, so most opens need one tap before calendar data appears. Popups may also misbehave in iOS standalone mode. Mitigation: tasks render without a token; Phase 0 T2 has a hard rule. Go to the Worker contingency if the popup fails in the installed app on either phone, if a cold open needs more than one tap, or if either person rates it annoying after 3 days of real use. Expect to need it, and budget about one extra weekend.",
+  "The cross-writer alert assumption is untested: an event written by A on Deadlines \u2013 B with useDefault fires B's defaults and not A's. It follows from Google's per-user, per-calendar model but is undocumented. Phase 0 T1 tests it with an event at least 2 hours out (offsets already in the past never fire). Fallback: the assignee's own client writes overrides on their own alert events.",
+  "Alerts left pending when nobody has a token at save time. Mitigation: per-recipient state in Firestore, banners on both devices, either device can repair, and the reconciler runs on every token-holding open. The Worker contingency makes this rare.",
+  "Silent notification loss: defaults removed, phone notifications off, or Google retiring a channel. Mitigation: live health checks, the test pop-up, the quarterly reminder and the Overdue view. The app can never confirm delivery.",
+  "Flag expectations: the shared-view flag is invisible in the Google Calendar app. If the couple live mostly in Google's app they will think it is broken. Mitigation: honest label plus Move to Home (see question 4).",
+  "Reader sharing hides events marked Private, so requirement 2 holds only with the household rule or with writer sharing. The July 2026 series-wide visibility change has an unclear rollout to consumer accounts.",
+  "drive.file details are mostly community-sourced: permissions.create on app-created folders, webViewLink opening by the partner, resumable upload from mobile Safari. Phase 0 T5 tests them. The design never depends on cross-user listing.",
+  "Vault adoption friction. If the vault feels annoying, IDs will drift into WhatsApp or email. The Drive fallback is specified but weaker, and the couple must agree the choice (question 2).",
+  "Asymmetric ownership: Home lives in A's account and each person's files in their own. Account deletion, 2-year inactivity or a breakup removes data from the other person. Mitigation: runbook, Inactive Account Manager, exports, USB copy.",
+  "Google policy drift: the unverified-app rules, Testing behaviour and 2026 API billing could change, and old tutorials mislead (gapi.auth2, FullCalendar v6). Mitigation: pinned versions, a yearly runbook review, no billing account.",
+  "Library risk: @mantine/schedule is new in 2026. Mitigation: the hand-built agenda is the primary view, the grids are read-only, and FullCalendar v7 is the fallback.",
+  "Firestore free quota (50k reads/day) can be exhausted by a listener bug. It fails closed with no bill. Mitigation: scoped listeners and a usage check during the trial.",
+  "Requirement ambiguity: 'sub-categories' might mean subtasks (question 1).",
+  "Adoption: Google's native sharing already covers requirements 1 and 2. If the two-week trial shows the dashboard unused, or more than an hour a month of upkeep, retire it. Nothing is lost: events are in Google, files in Drive or the vault, tasks in the export.",
+  "Research limitation: Google's primary docs could not be fetched. Re-verify scope tiers (Console Data Access page), the 5-override limit, private extended-property semantics, events.move under calendar.events, deterministic event-ID reuse, and the CSP host list."
+ ],
+ "build_phases": [
+  "Phase 0: setup and go/no-go spikes (1\u20132 weekends, throwaway code, the two real accounts, both phones).\nManual Google setup per the checklist; consent screen In production; verify the scope tiers in the Console. Then the tests, each recorded pass or fail with the fallback chosen if it fails:\n- T1: B's session writes a useDefault event on Deadlines \u2013 A at least 2 hours out. A gets the 1-hour and 0-minute popups plus email; B gets nothing.\n- T2: cold open of the installed PWA on both phones. Count taps until Today's events are visible, over 3 days of real use. Go/no-go rule as in the risks.\n- T3: Firebase sign-in by popup and redirect in iOS standalone mode, with authDomain on the hosting domain and the CSP in Report-Only. Zero violations.\n- T4: B's reader token reads A's private showOnShared flag; events.move works with calendar.events.\n- T5: drive.file. The app creates a folder, permissions.create succeeds, resumable upload works from mobile Safari and Chrome, and B opens the file through webViewLink.\n- T6: how a Private event looks under reader sharing.\n- T7: re-inserting a deleted event with a deterministic ID (decides whether the version bump is needed).\n- T8: the test pop-up with overrides.\nAgree the four user questions.",
+  "Phase 1: foundation.\nFirebase project (Spark, no billing); Hosting with headers (CSP Report-Only); Firebase Auth with email allowlist, then UID-bound rules; rules emulator tests; design tokens, light and dark themes, app shell (tabs and sidebar); manifest and shell-only service worker; GIS token broker (incremental scopes, granted-scope checks, banners, in-memory write queue, backoff); Setup and Health page with calendar auto-matching, live checks, test pop-up and quarterly reminder; draft runbook.\nIf T2 failed: build the Calendar-only token Worker now (second OAuth client, three endpoints, KV, AES-GCM, scope refusal, CORS to the app origin).",
+  "Phase 2: Calendar (requirements 1 and 2).\nFetch and merge A, B and Home (singleEvents=true, refetch on open, focus and view change, 3-minute poll); agenda view plus read-only month and week grids; Shared, A, B and All filters with initials; plain-text rendering; create and edit own and Home events (explicit timeZone, useDefault, sendUpdates=none); shared-view flag with the parent-or-instance rule; Move to Home; Private labelling; Google Calendar hand-off for series.",
+  "Phase 3: tasks and deadline alerts (requirements 3 and 4, the core value). Confirm the meaning of sub-categories first.\nCategories (two-level rules, starter set, manager, re-homing delete); tasks (list vs assignees, due date, time and zone, completedBy) with realtime listeners; Today and smart views; the reconciler (deterministic IDs, one event per assignee, patch, delete and version, hdKind-only deletion, pending and error banners); cross-person tests of every assign, reassign, complete and reopen path on both phones.",
+  "Phase 4: documents (requirement 5).\nVault setup and shared folder or collection; identity cards (no-sensitive-fields form, vault link, lost-or-stolen note); renewal task spawned from expiry through the Phase 3 pipeline; Drive path (incremental drive.file grant, per-person app-created folder shared as reader, resumable upload with progress and retry, appProperties, Add by link, Link unavailable state, no thumbnails); expiry badges on Documents and Today.",
+  "Phase 5: hardening and a two-week live trial.\nEnforce the CSP; axe accessibility pass (44 px targets, contrast, initials with colour); dark-mode pass; Export backup (JSON plus Sheet); final runbook (setup, the reason the app is unverified, lost phone, separation, death, quarterly backup and test day, maintenance budget under 1 hour per month); dependency pinning and npm audit.\nBoth people use only the dashboard and Google's apps for two weeks, logging missed alerts and cold-open friction. v1 is done when every Health row is green on both accounts. If it is unused, retire it with nothing lost.\nFirst v1.1 candidate: preset recurring tasks."
+ ],
+ "decisions": [
+  {
+   "decision": "Which proposal to build on",
+   "chosen": "Proposal 1: Google-native, no backend, Firebase Spark, GIS token model, vault link. Grafts added from Proposals 2 and 3.",
+   "rejected_alternatives": "Proposal 2: same core, but with scope creep (recurrence, checklists, custom overrides, two renewal tasks per document), extra scopes, and its CSP and timing errors. Proposal 3: a Cloudflare Worker plus D1 backend with hand-written sessions, CSRF and CSP, yet still the browser token model, so it carries a backend's cost without that backend's main benefit; it also forbids uploading IDs, and its SameSite=Strict cookie and wrangler-in-cron designs do not work.",
+   "why": "Both judges independently ranked Proposal 1 first. It has the smallest correct v1, the fewest security-critical parts written by hand, $0 with no card, and realtime task sync.",
+   "sources": [
+    "https://firebase.google.com/pricing",
+    "https://developers.google.com/identity/oauth2/web/guides/use-token-model"
+   ]
+  },
+  {
+   "decision": "How Calendar and Drive calls get authorised, and the fallback if that fails",
+   "chosen": "Baseline: the GIS token model with in-memory tokens, honestly costed at about one tap per cold open. Pre-decided fallback, triggered by Phase 0 T2: a free Cloudflare Worker using the code model with a separate Calendar-only OAuth client and an encrypted refresh token in KV. Bearer-token authentication, no cookies.",
+   "rejected_alternatives": "Firebase Cloud Function on Blaze (card on file, Node runtime deprecations, 1\u20133 s cold starts that undermine the cold-open fix). Storing refresh tokens in the browser. Persisting access tokens to IndexedDB. Firebase Auth's provider token (no refresh token is returned). A full backend proxying all calls (Proposal 3's cost without the benefit).",
+   "why": "Google supplies the reminders and every write happens while someone is using the app, so stored tokens are optional. The real cost is on the phone, so it is measured first. The fallback uses the vendor with no card, no cold starts and fail-closed limits. A separate client means the stored token can never inherit drive.file through incremental authorisation.",
+   "sources": [
+    "https://developers.google.com/identity/oauth2/web/guides/use-token-model",
+    "https://developers.google.com/identity/oauth2/web/guides/use-code-model",
+    "https://groups.google.com/g/firebase-talk/c/4na1D11X42o",
+    "https://developers.cloudflare.com/workers/platform/limits",
+    "https://developers.google.com/identity/protocols/oauth2/resources/granular-permissions"
+   ]
+  },
+  {
+   "decision": "OAuth consent-screen status",
+   "chosen": "External, In production, unverified on purpose, no logo. Re-consent anything granted while in Testing. Both people click through the warning once, at the Calendar grant, not at sign-in.",
+   "rejected_alternatives": "Internal (impossible for @gmail.com accounts). Testing (consent and tokens expire after 7 days). Submitting for verification. Adding a logo (triggers brand verification).",
+   "why": "The personal-use exception covers fewer than 100 users. Testing silently breaks access every week. A sensitive Calendar scope is unavoidable, so the warning is unavoidable too.",
+   "sources": [
+    "https://support.google.com/cloud/answer/15549945",
+    "https://support.google.com/cloud/answer/13464323?hl=en",
+    "https://support.google.com/cloud/answer/15549049",
+    "https://developers.google.com/identity/protocols/oauth2"
+   ]
+  },
+  {
+   "decision": "OAuth scopes",
+   "chosen": "openid, email and profile; calendar.events; calendar.calendarlist.readonly; drive.file. Requested incrementally.",
+   "rejected_alternatives": "calendar.app.created alone (cannot read the partner's primary). calendarlist write and calendar.acls (only automate steps done once by hand). Full calendar. drive and drive.readonly (restricted, a master key to both Drives, never challenged for 2SV). Gmail scopes. Google Tasks.",
+   "why": "The minimum set that meets requirements 1\u20135, and it keeps Drive access per file. Read-only calendar-list access is enough to detect misconfigured notifications.",
+   "sources": [
+    "https://developers.google.com/calendar/api/auth",
+    "https://developers.google.com/workspace/drive/api/guides/api-specific-auth",
+    "https://developers.google.com/identity/protocols/oauth2/production-readiness/sensitive-scope-verification"
+   ]
+  },
+  {
+   "decision": "Calendar layout and sharing",
+   "chosen": "Five calendars: A primary and B primary shared with each other as reader; Home (A-owned, B can manage); Deadlines \u2013 A and Deadlines \u2013 B, each writable by the partner. All set up by hand.",
+   "rejected_alternatives": "Writer sharing of primaries by default (lets each person edit and delete the other's events). Creating and sharing calendars through the app (needs broader scopes). One shared Deadlines calendar (would fire the non-assignee's defaults).",
+   "why": "Reader is the least privilege that shows details, plus a rule against Private events. Home's data lives with exactly one owner. The per-person Deadlines calendars make alerts go to the right person.",
+   "sources": [
+    "https://developers.google.com/calendar/v3/reference/acl",
+    "https://support.google.com/calendar/answer/34580?hl=en",
+    "https://workspaceupdates.googleblog.com/2026/07/new-calendar-sharing-permission-level-and-changes-to-recurring-event-visibility.html"
+   ]
+  },
+  {
+   "decision": "Deadline alert mechanism",
+   "chosen": "Timed alert events on the ASSIGNEE's Deadlines calendar with reminders.useDefault=true; two events for 'both'; deterministic event IDs; hdKind markers; a reconciler that runs on any device; recommended defaults include a popup at the due time.",
+   "rejected_alternatives": "Per-event reminder overrides written by the assigner (alert only the assigner). Google Tasks (drops the due time). All-day alert events (reportedly get the timed defaults, and offsets count from midnight). Web push (iOS limits, more upkeep). One overloaded app=hd1 marker (would let the reconciler delete user events).",
+   "why": "Reminders and their defaults are per user and per calendar, so the person whose calendar an event sits on is the person who gets alerted. Deterministic IDs make writes from two devices idempotent.",
+   "sources": [
+    "https://developers.google.com/workspace/calendar/api/concepts/reminders",
+    "https://issuetracker.google.com/issues/170143566",
+    "https://groups.google.com/g/google-calendar-api/c/ayWt7gxwHVU",
+    "https://developers.google.com/workspace/calendar/api/v3/reference/events"
+   ]
+  },
+  {
+   "decision": "Showing a personal event on the shared view",
+   "chosen": "extendedProperties.private.showOnShared, labelled 'dashboard only', matched on the instance OR its series parent; plus 'Move to Home calendar' (events.move) for events that are genuinely joint.",
+   "rejected_alternatives": "Duplicating the event (copies drift). Inviting the Home calendar as an attendee (invitation emails, guest-list wipe risk, flaky). A shared extended property (meant for attendees; kept only as the T4 fallback).",
+   "why": "No duplicated data. Honest about where the flag is visible. A native option exists for people who use Google's apps.",
+   "sources": [
+    "https://developers.google.com/calendar/extended-properties",
+    "https://developers.google.com/calendar/v3/reference/events/move",
+    "https://piunikaweb.com/2023/08/18/google-calendar-event-unable-to-add-shared-space-issue-escalated/"
+   ]
+  },
+  {
+   "decision": "Calendar sync method",
+   "chosen": "Windowed refetch with singleEvents=true on open, focus and view change, and every 3 minutes while visible. No syncToken store and no webhooks.",
+   "rejected_alternatives": "Watch channels (need a public HTTPS endpoint, renewal every 7 days, and still a fetch afterwards). syncToken incremental sync (cannot combine with timeMin/timeMax, returns 410 after sharing changes).",
+   "why": "Two users are far below quota, and this has the fewest moving parts.",
+   "sources": [
+    "https://developers.google.com/calendar/api/guides/sync",
+    "https://developers.google.com/calendar/v3/push",
+    "https://developers.google.com/calendar/quota"
+   ]
+  },
+  {
+   "decision": "Where tasks, categories and the document index live",
+   "chosen": "Firestore on Spark with memoryLocalCache (no persistent IndexedDB cache) and realtime listeners.",
+   "rejected_alternatives": "Google Tasks (drops times, one level, no list sharing). A Google Sheet (no transactions or realtime). Supabase free (pauses after a quiet week). D1 with a custom backend. Firestore's persistent cache (cannot exclude the document index, so ID metadata would sit on lost phones).",
+   "why": "Google has no place for this data. Firestore gives hosted rules and live sync at $0 with no card.",
+   "sources": [
+    "https://firebase.google.com/pricing",
+    "https://supabase.com/docs/guides/platform/free-project-pausing",
+    "https://developers.google.com/tasks/v1/reference/tasks"
+   ]
+  },
+  {
+   "decision": "Category model",
+   "chosen": "One shared self-referencing table capped at depth 2 (category, sub-category), with starter categories, re-homing on delete, scope as a filter, and no tags.",
+   "rejected_alternatives": "Separate fixed category and sub-category tables. An unlimited tree. Separate trees per person. Tags in v1.",
+   "why": "Shallow hierarchies plus smart views beat deep filing. A single table makes promoting or merging categories a one-field edit.",
+   "sources": [
+    "https://www.nngroup.com/articles/flat-vs-deep-hierarchy/",
+    "https://research.ibm.com/publications/am-i-wasting-my-time-organizing-email-a-study-of-email-refinding",
+    "https://todoist.com/help/articles/115001862065"
+   ]
+  },
+  {
+   "decision": "Ordinary documents in Drive",
+   "chosen": "Per-person app-created folder shared with the partner as reader; resumable upload from the browser; Firestore index; open through webViewLink; appProperties so the index can be rebuilt; Add by link; no Picker and no thumbnails.",
+   "rejected_alternatives": "Listing one shared folder through the API (drive.file is per user and per file). drive or drive.readonly (restricted master key). A service account (no storage quota). Shared drives (Workspace only). Picker as the main flow (poor on mobile).",
+   "why": "It works within the non-sensitive scope, and Drive enforces each viewer's own login.",
+   "sources": [
+    "https://discuss.google.dev/t/google-drive-sheets-api-with-drive-file-scope-on-shared-folder-files/402266",
+    "https://github.com/BicameralAI/bicameral/issues/50",
+    "https://developers.google.com/drive/manage-uploads",
+    "https://developers.google.com/workspace/drive/api/guides/about-shareddrives"
+   ]
+  },
+  {
+   "decision": "Where ID documents are stored",
+   "chosen": "An E2EE vault (Proton Drive free or Bitwarden Families) plus an offline encrypted USB copy. The dashboard stores metadata only and creates one renewal task. A hardened Drive fallback (holder-owned, passkeys, no thumbnails) applies if the couple refuse a vault.",
+   "rejected_alternatives": "Plain Drive 'behind 2SV' as the default (no E2EE; tokens bypass 2SV; a Gmail takeover plus passport scans is an identity-theft kit). Custom encryption in the browser (risky for a non-expert, loses previews, passphrase escrow). Banning IDs from the app outright (breaks the spirit of requirement 5).",
+   "why": "Account takeover is the main threat, and mature E2EE tools solve it for $0\u201348 a year.",
+   "sources": [
+    "https://support.google.com/drive/answer/10519333",
+    "https://support.google.com/a/answer/14311764",
+    "https://bitwarden.com/help/attachments",
+    "https://proton.me/blog/proton-drive-launch",
+    "https://www.malwarebytes.com/blog/news/2025/11/should-you-let-chrome-store-your-drivers-license-and-passport"
+   ]
+  },
+  {
+   "decision": "UI libraries",
+   "chosen": "Mantine v9 (core and dates) with a hand-built agenda as the primary view and @mantine/schedule read-only grids, all pinned. FullCalendar v7 standard as the fallback.",
+   "rejected_alternatives": "shadcn on Base UI (copied component source for a non-engineer to maintain; recent change from Radix). Schedule-X (drag-and-drop now paid). react-big-calendar (dated look, irregular releases). Mixing component systems.",
+   "why": "One MIT dependency upgraded with plain npm. The riskiest part (the grids) is optional, because the agenda is the main phone view.",
+   "sources": [
+    "https://mantine.dev/changelog/9-0-0",
+    "https://fullcalendar.io/license",
+    "https://schedule-x.dev/blog/schedule-x-v4",
+    "https://ui.shadcn.com/docs/changelog/2026-07-base-ui-default"
+   ]
+  },
+  {
+   "decision": "Content Security Policy and Firebase Auth domain",
+   "chosen": "The corrected CSP (adds securetoken, identitytoolkit, apis.google.com and the GIS style host; frame-src 'self' plus accounts.google.com), with authDomain on the hosting domain. Report-Only first, then enforced.",
+   "rejected_alternatives": "Proposal 1's CSP (missing securetoken and frame-src). Proposal 2's CSP (blocks the Firebase auth iframe and apis.google.com). No CSP.",
+   "why": "Both judges showed the earlier policies would break sign-in or session refresh. A same-origin authDomain also fixes the redirect flow under iOS storage partitioning.",
+   "sources": [
+    "https://firebase.google.com/docs/auth/web/google-signin",
+    "https://developers.google.com/identity/gsi/web/guides/migration"
+   ]
+  },
+  {
+   "decision": "Treatment of Google-sourced text",
+   "chosen": "Plain-text rendering only; only http and https links.",
+   "rejected_alternatives": "Rendering event description HTML.",
+   "why": "Strangers can push invitations into the calendars, and an XSS bug would act with the user's Calendar and Drive tokens.",
+   "sources": [
+    "https://developers.google.com/workspace/calendar/api/v3/reference/events"
+   ]
+  },
+  {
+   "decision": "Verifying that alerts actually arrive",
+   "chosen": "Phase 0 cross-writer test; a Setup test pop-up with explicit short overrides; live health checks (own defaults present, partner's Deadlines silent); a quarterly Google reminder; the Overdue view.",
+   "rejected_alternatives": "A test that relies on 1-day and 1-hour defaults for an event 3 minutes away (offsets already passed never fire). Calendar-list write access to set defaults automatically.",
+   "why": "The app cannot confirm delivery. Misconfigured notifications fail silently, and that is the worst failure for requirement 4.",
+   "sources": [
+    "https://developers.google.com/workspace/calendar/api/concepts/reminders",
+    "https://it.stonybrook.edu/help/kb/enabling-notifications-for-events-and-appointments-in-google-calendar"
+   ]
+  },
+  {
+   "decision": "Backup and the exit plan",
+   "chosen": "On-demand Export backup (JSON plus a Google Sheet), prompted quarterly. Runbooks for lost phone, separation and death. An explicit criterion for retiring the dashboard.",
+   "rejected_alternatives": "A 'weekly automatic export' (impossible without a backend scheduler). A cron running wrangler (a CLI cannot run inside a Worker).",
+   "why": "Honest about what a serverless design can schedule. Nothing important is lost if the app is abandoned.",
+   "sources": [
+    "https://support.google.com/accounts/answer/3036546",
+    "https://workspaceupdates.googleblog.com/2020/09/drive-trash-auto-delete-30-days.html"
+   ]
+  }
+ ],
+ "whiteboard_corrections": [
+  "'Google Calendar is the source of truth' stands for EVENTS. It needs two clarifications: tasks, categories and the document index have no home in Google and live in Firestore, and the dashboard deliberately writes derived alert events into Google from those tasks.",
+  "'Personal event shows on the shared view via an extendedProperties flag' stands, with corrections. The flag is visible only in the dashboard, never in the Google Calendar app, and adds no notifications. Use the private property on the owner's copy, check the series parent as well as the instance for recurring events, and add a separate 'Move to Home calendar' action for events that become genuinely joint.",
+  "'Deadline alerts as Calendar events with reminders, not Google Tasks' stands, but the implied mechanism was wrong. Reminders are per user, so reminders set by whoever writes the event alert only that writer. Each person needs their own Deadlines calendar that the partner can write to, the person's own defaults, useDefault=true, one event per assignee, timed (never all-day) events, and a reconciler with deterministic IDs.",
+  "'Files live in a shared Drive folder; the dashboard lists them' is wrong. Under the non-sensitive drive.file scope each person's app token sees only that person's own files. The broad drive scopes are restricted and act as a master key. Shared drives are Workspace-only and service accounts have no storage. Instead: per-person app-created folders shared with the partner, a Firestore index, and files opened through Drive links.",
+  "'Behind 2-step verification' gives false comfort. 2SV protects interactive sign-ins, not OAuth tokens. ID scans should go in an end-to-end encrypted vault, with only metadata in the dashboard and a hardened Drive fallback if the couple refuse.",
+  "Missing from the whiteboard, but required: an External consent screen in 'In production', unverified on purpose, with no logo. 'Internal' is impossible for Gmail accounts, and 'Testing' expires access after 7 days.",
+  "Missing from the whiteboard: the 'no stored tokens' approach costs about one tap per cold open on phones, not one per hour. A pre-decided, Calendar-only token Worker covers this if the phone test fails.",
+  "Scope removal (no bill split, chores, shopping or digest) is confirmed. Recurring tasks, subtasks, tags, web push and drag-and-drop are also out of v1. Preset recurring tasks are the first v1.1 candidate."
+ ],
+ "questions_for_user": [
+  {
+   "question": "When you said tasks need 'categories with sub-categories', did you mean folders for filing (e.g. Home > Repairs > 'Fix tap') or steps inside a task (e.g. 'Fix tap' > 'buy washer')?",
+   "default_guess": "Folders: one shared two-level tree (category > sub-category) used by Mine, Partner's and Shared lists, with no subtasks in v1."
+  },
+  {
+   "question": "Will you both accept a separate encrypted vault app for passport, licence and ID scans, with the dashboard holding only type, holder, expiry and a link? Or must everything stay inside Google Drive?",
+   "default_guess": "Yes to a vault: Proton Drive free (or Bitwarden Families if you also want a shared password manager), plus an encrypted USB copy at home."
+  },
+  {
+   "question": "For 'full details both ways', should your personal calendars be shared read-only with an agreement never to mark events Private? Or with edit rights, which guarantees full details but lets each of you change or delete the other's events?",
+   "default_guess": "Read-only ('See all event details') plus a 'no Private events' house rule; the dashboard flags any hidden ones."
+  },
+  {
+   "question": "Day to day, will you mostly look at the Google Calendar app or at the dashboard? This decides whether 'show on shared' should normally just flag the event (shows only in the dashboard) or move it to the Home calendar (shows everywhere, leaves your personal calendar).",
+   "default_guess": "Mostly the dashboard: offer both actions, with 'Also show in Shared view' as the default toggle and 'Move to Home calendar' for genuinely joint plans."
+  }
+ ]
+}

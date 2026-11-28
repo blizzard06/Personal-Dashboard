@@ -1,0 +1,78 @@
+/**
+ * Service interfaces. Authoritative: copied from docs/BUILD_BRIEF.md ("Service interfaces").
+ * UI code reaches every one of these only through `useBackend()`; it never imports firebase/* or
+ * calls Google directly. Shared file: builders must not change these shapes.
+ */
+import type {
+  CalEvent, CalendarSource, Category, DocumentRecord, Household, ISOTimestamp, Role, Task, TaskAlert, UserProfile,
+} from '../domain/types';
+
+export type Unsub = () => void;
+export interface Session { uid: string; email: string; role: Role | null /* null = not allowlisted → PrivatePage */; authTime: number }
+/**
+ * `onChange` MUST invoke `cb` once with the initial state as soon as it is known (like Firebase
+ * onAuthStateChanged), and again on every change. `current()` may return null before that.
+ */
+export interface AuthService { current(): Session | null; onChange(cb: (s: Session | null) => void): Unsub; signIn(): Promise<void>; signOut(): Promise<void> }
+export interface SnapshotMeta { fromCache: boolean; hasPendingWrites: boolean }
+export interface DataStore {
+  watchProfiles(cb: (p: Partial<Record<Role, UserProfile>>) => void, onError?: (e: Error) => void): Unsub;
+  updateMyProfile(patch: Partial<UserProfile>): Promise<void>;
+  watchHousehold(cb: (h: Household | null) => void, onError?: (e: Error) => void): Unsub;
+  updateHousehold(patch: Partial<Household>): Promise<void>;
+  watchCategories(cb: (c: Category[]) => void, onError?: (e: Error) => void): Unsub;
+  createCategory(input: { name: string; emoji: string | null; parentId: string | null }): Promise<string>;
+  updateCategory(id: string, patch: Partial<Pick<Category, 'name' | 'emoji' | 'sortOrder' | 'archivedAt'>>): Promise<void>;
+  moveCategory(id: string, newParentId: string | null): Promise<void>;   // batched with childCount updates
+  deleteCategory(id: string, opts: { moveTasksTo: string | null; promoteChildren: boolean }): Promise<void>; // soft delete
+  watchTasks(cb: (t: Task[], meta: SnapshotMeta) => void, onError?: (e: Error) => void): Unsub; // excludes deletedAt != null
+  watchRecentlyDeleted(cb: (t: Task[]) => void): Unsub;
+  createTask(input: Omit<Task, 'id' | 'createdAt' | 'updatedAt' | 'createdBy' | 'alerts' | 'repeat' | 'deletedAt' | 'completedAt' | 'completedBy' | 'status' | 'sortOrder'> & Partial<Pick<Task,'sortOrder'>>): Promise<Task>;
+  updateTask(id: string, patch: Partial<Task>): Promise<void>;
+  softDeleteTask(id: string): Promise<void>; restoreTask(id: string): Promise<void>;
+  getTaskFromServer(id: string): Promise<Task | null>;   // MUST bypass cache (getDocFromServer); used before deleting alerts
+  setTaskAlert(taskId: string, role: Role, alert: TaskAlert): Promise<void>;
+  watchDocuments(cb: (d: DocumentRecord[]) => void, onError?: (e: Error) => void): Unsub;
+  createDocument(input: Omit<DocumentRecord, 'id' | 'createdAt' | 'updatedAt' | 'createdBy' | 'deletedAt'>): Promise<DocumentRecord>;
+  updateDocument(id: string, patch: Partial<DocumentRecord>): Promise<void>;
+  softDeleteDocument(id: string): Promise<void>;
+  appendReconcilerLog(entry: { at: ISOTimestamp; by: Role; action: 'insert' | 'patch' | 'delete' | 'recreate' | 'paused'; taskId: string | null; recipient: Role | null; eventId: string | null; detail: string }): Promise<void>;
+  signOutOtherDevices(): Promise<void>;                  // sets my sessionsValidAfter = my auth_time
+}
+export type GoogleScopeSet = 'calendar' | 'drive';
+export interface TokenBroker {
+  hasToken(set: GoogleScopeSet): boolean;
+  // interactive=true MUST be called synchronously inside a user tap handler (GIS requirement).
+  getToken(set: GoogleScopeSet, opts: { interactive: boolean }): Promise<string>;
+  grantedScopes(): string[];
+  onChange(cb: () => void): Unsub;
+  disconnect(): Promise<void>;
+}
+export interface CalendarListEntry { id: string; summary: string; accessRole: string; primary: boolean; selected: boolean; hidden: boolean; defaultReminders: { method: 'popup' | 'email'; minutes: number }[] }
+export interface GoogleEventBody { [k: string]: unknown }
+export interface CalendarClient {
+  listCalendars(): Promise<CalendarListEntry[]>;
+  listEvents(calendarId: string, source: CalendarSource, timeMin: string, timeMax: string): Promise<CalEvent[]>; // singleEvents=true
+  getEvent(calendarId: string, eventId: string, source: CalendarSource): Promise<CalEvent | null>; // returns cancelled events too
+  insertEvent(calendarId: string, body: GoogleEventBody): Promise<{ id: string }>; // throws GoogleApiError(status 409) on duplicate id
+  patchEvent(calendarId: string, eventId: string, patch: GoogleEventBody): Promise<void>;
+  deleteEvent(calendarId: string, eventId: string): Promise<void>;
+  moveEvent(calendarId: string, eventId: string, destinationCalendarId: string): Promise<void>;
+  listByPrivateProperty(calendarId: string, source: CalendarSource, key: string, value: string): Promise<CalEvent[]>;
+  whoAmI(): Promise<{ email: string; sub: string | null }>; // tokeninfo/userinfo; used to check account matches the session
+}
+export interface DriveFileInfo { id: string; name: string; webViewLink: string; size: number | null }
+export interface DrivePermission { id: string; type: 'user' | 'group' | 'domain' | 'anyone'; role: string; emailAddress?: string }
+export interface DriveClient {
+  ensureOwnFolder(name: string): Promise<string>;
+  shareWithReader(fileId: string, email: string): Promise<void>; // sendNotificationEmail=false
+  upload(file: File, opts: { folderId: string; name: string; appProperties: Record<string, string>; onProgress?: (fraction: number) => void; signal?: AbortSignal }): Promise<DriveFileInfo>; // resumable
+  listPermissions(fileId: string): Promise<DrivePermission[]>;
+  getFile(fileId: string): Promise<DriveFileInfo | null>;
+}
+export interface Backend { mode: 'demo' | 'live'; auth: AuthService; store: DataStore; tokens: TokenBroker; calendar: CalendarClient; drive: DriveClient; demo?: { viewAs(role: Role): void; reset(): void } }
+
+/** Convenience alias for the createTask input shape. */
+export type NewTaskInput = Parameters<DataStore['createTask']>[0];
+/** Convenience alias for the createDocument input shape. */
+export type NewDocumentInput = Parameters<DataStore['createDocument']>[0];

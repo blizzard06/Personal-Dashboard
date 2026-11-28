@@ -1,0 +1,24 @@
+/**
+ * Live Backend wiring (Firebase + Google). Imported ONLY via dynamic import from createBackend.ts,
+ * so demo builds never load firebase. OWNER: data-builder.
+ */
+import type { Backend } from '../backend';
+import type { AppConfig } from '../../config';
+import { initFirebase } from './firebaseApp';
+import { createAuthService } from './authService';
+import { createFirestoreStore } from './firestoreStore';
+import { createTokenBroker } from '../google/tokenBroker';
+import { createCalendarClient } from '../google/calendarClient';
+import { createDriveClient } from '../google/driveClient';
+
+export function createLiveBackend(cfg: AppConfig): Backend {
+  if (!cfg.firebase) throw new Error('Firebase config is missing; the app should be in demo mode.');
+  if (!cfg.googleClientId) throw new Error('VITE_GOOGLE_CLIENT_ID is missing.');
+  const handles = initFirebase(cfg.firebase);
+  const auth = createAuthService(handles, { allowedEmails: cfg.allowedEmails });
+  const store = createFirestoreStore(handles, auth);
+  const tokens = createTokenBroker({ clientId: cfg.googleClientId, loginHint: () => auth.current()?.email ?? null });
+  const calendar = createCalendarClient({ tokens });
+  const drive = createDriveClient({ tokens });
+  return { mode: 'live', auth, store, tokens, calendar, drive };
+}

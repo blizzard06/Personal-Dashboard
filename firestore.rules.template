@@ -1,0 +1,22 @@
+rules_version = '2';
+// TEMPLATE — rendered into firestore.rules by `npm run rules:render` (scripts/render-rules.mjs).
+// Placeholders: __ALLOWED_UIDS__ and __ALLOWED_EMAILS__ become Firestore list literals,
+// e.g. ['uidA', 'uidB'] and ['a@gmail.com', 'b@gmail.com'].
+//
+// TODO(data-builder): replace this deny-all placeholder with the real rules (BUILD_BRIEF.md
+// "Auth & security"): uid in __ALLOWED_UIDS__ AND email in __ALLOWED_EMAILS__ AND email_verified AND
+// sign_in_provider == 'google.com' AND auth_time >= users/{uid}.sessionsValidAfter; field types /
+// enums / no unknown fields; category depth via childCount; no hard deletes; personal-list writes
+// by owner only (partner may change status/completedAt/completedBy); documents soft-deletable only
+// by createdBy; users/{uid} writable only by self; sessionsValidAfter == request.auth.token.auth_time;
+// plus the bootstrap (email-only) variant for first profile creation.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function allowedUids() { return __ALLOWED_UIDS__; }
+    function allowedEmails() { return __ALLOWED_EMAILS__; }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

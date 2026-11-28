@@ -1,0 +1,30 @@
+/* Global styles (shared). Tokens come from theme.ts cssVariablesResolver. */
+html, body, #root { min-height: 100%; }
+body {
+  background: var(--duo-surface);
+  color: var(--duo-text);
+  font-size: 16px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+:focus-visible {
+  outline: 2px solid var(--duo-focus);
+  outline-offset: 2px;
+}
+a { color: var(--duo-accent); }
+/* Respect reduced motion everywhere. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+/* Plain-text Google content keeps line breaks, wraps long words. */
+.duo-plain-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.duo-visually-hidden {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}

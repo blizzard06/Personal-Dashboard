@@ -1,0 +1,367 @@
+[
+ {
+  "verdict": "The architecture holds up under attack: Google-native, no stored tokens, Firebase Spark, an ID vault, and per-assignee Deadlines calendars. It is still the lowest-risk option for a non-engineer, and nothing found here calls for changing it. It is NOT ready to build as written. About ten concrete defects remain in security and failure handling. The most serious are these. (1) The lost-phone and revocation runbook does not end the Firebase session. Revoking Google access leaves the Firestore session alive indefinitely, and in the contingency it is also a Calendar token mint. (2) Deterministic alert IDs plus \"409 means already exists, ignore\" can silently drop alerts after someone deletes an event by hand. (3) The reconciler can mass-delete alerts based on an incomplete Firestore snapshot. (4) The in-memory write queue and the memory-only Firestore cache lose writes whenever the phone kills the app. This breaks the design's own \"no failure is silent\" rule, and the memory cache buys little security, because Firebase Auth keeps its session on the device anyway. (5) Two header settings are likely to break sign-in: Referrer-Policy no-referrer combined with a referrer-restricted API key, and frame-ancestors 'none' blocking the same-origin auth iframe. (6) Nothing checks that the Google token belongs to the expected account. (7) One person owns the Google Cloud, Firebase and GitHub project alone. This bus-factor and separation risk is not handled. All of these can be fixed with rules, config and runbook changes, and Phase 0 tests. None needs a backend. Research limitation: this turn's web-search budget was already used up, so claims about Google's actual behaviour (reuse of deleted event IDs, referrer checks on API keys, whether Hosting headers apply to /__/ paths, deletion of inactive OAuth clients) rest on platform knowledge, not on fresh sources. Each one is marked as unverified and given a Phase 0 test. The user can send a follow-up to continue the searching.",
+  "issues": [
+   {
+    "severity": "blocker",
+    "area": "Device loss / session revocation",
+    "problem": "The lost-phone runbook ('revoke Google session, revoke app at myaccount.google.com/permissions, sign out in Firebase') does not end the Firebase Auth session on the lost device. Firebase Auth's web SDK keeps its own long-lived refresh token in IndexedDB (browserLocalPersistence by default). That token is separate from the Google OAuth grant and from the Google web session. A thief with the unlocked phone, or someone who extracts that storage, keeps full read/write access to Firestore indefinitely: tasks, categories, and the document index with ID holder, type, expiry and vault links for BOTH people. There is no user-facing 'sign out in Firebase' for a device you no longer hold. On Spark without a backend, the Admin SDK's revokeRefreshTokens is not available. In the Worker contingency this gets worse: /google/token trusts any valid Firebase ID token, so the stolen Firebase session keeps minting Calendar access tokens until invalid_grant is noticed.",
+    "evidence": "The design lists 'Firebase session persists' as a feature in the cold-open flow. Firestore rules check only uid, email, email_verified and sign_in_provider, with no session-revocation condition. The contingency Worker authenticates callers 'with the Firebase ID token in an Authorization header'. Revoking access at myaccount.google.com/permissions revokes the OAuth grant to the client, not Firebase's securetoken refresh token (standard Firebase architecture; no source re-fetched this turn).",
+    "fix": "Add serverless session revocation. (a) Store users/{uid}.sessionsValidAfter as an integer of epoch seconds. (b) Add a condition to every rule: request.auth.token.auth_time >= get(users/$(request.auth.uid)).data.sessionsValidAfter. auth_time is the original sign-in time and survives token refresh, so older sessions fail. (c) Allow that field to be written only with the value request.auth.token.auth_time. A fresh sign-in on a new phone can then kill every older session with a 'Sign out all other devices' button. An old session cannot lock out a newer one. (d) Make the Worker apply the same check, either by reading the value or by keeping its own copy in KV. (e) Rewrite the runbook: from a new device, sign in, then 'Sign out all other devices'. Then revoke both OAuth clients at myaccount permissions. As a last resort, delete the Firebase user record in the console and rebind the new UID in the rules. Test this as Phase 0 T9."
+   },
+   {
+    "severity": "major",
+    "area": "Deadline alerts / deterministic event IDs",
+    "problem": "The reconciler treats HTTP 409 on insert as 'the other device already created it, ignore'. Google Calendar keeps a deleted event as a cancelled tombstone under the same ID, and inserting that ID again also returns 409. So the 'recreates missing alerts (for example ones deleted by hand in Google Calendar)' path silently does nothing. The same happens after a race where one device deletes (task completed) while the other re-inserts (task reopened before the version bump syncs). The task then shows alert state 'ok' and no alert exists. That is the worst failure for requirement 4. The design only bumps the version on reopen or re-add, and T7 only asks 'whether the version bump is needed'.",
+    "evidence": "Design text: 'If two devices insert at the same time, Google returns 409 and the second insert is simply ignored'. 'If an ID was deleted earlier and Google refuses to reuse it, the version is bumped; Phase 0 T7 confirms this.' The reconciler's repair path ('recreates missing alerts') does not bump the version. The behaviour of IDs belonging to cancelled events is widely reported by developers but was not re-verified this turn because the search budget was used up.",
+    "fix": "On 409, always call events.get on that ID. If status is 'confirmed' and the content matches the expected spec, mark the alert ok. If status is 'cancelled', either update it back to confirmed with the full current spec, or bump the version and insert a new ID. Mark the alert ok only after reading back a confirmed event. Extend T7 to cover three cases: deleted by hand in the Google Calendar app, deleted through the API, and an insert after delete racing on two devices."
+   },
+   {
+    "severity": "major",
+    "area": "Deadline reconciler / data loss",
+    "problem": "The reconciler deletes hdKind=deadline events 'whose task is gone, done or reassigned', judging 'gone' from the device's view of Firestore. With memoryLocalCache on a flaky connection, a listener can deliver an empty or partial snapshot marked fromCache. The 'scoped listeners' mitigation for the 50k-reads quota also deliberately limits which tasks are loaded, for example open tasks only or a date window. Either case makes live tasks look gone, and the reconciler then deletes their alerts on both Deadlines calendars. Because the delete is a Google-side change, alerts stop firing even on the other phone.",
+    "evidence": "Design: 'Lists both Deadlines calendars filtered by privateExtendedProperty hdKind=deadline. Deletes only events that carry hdKind=deadline and whose task is gone, done or reassigned.' Risks section: 'Mitigation: scoped listeners'. Firestore snapshots expose metadata.fromCache precisely because cached results can be incomplete.",
+    "fix": "Never take a deletion decision from a listener snapshot. For each candidate stray event, read tasks/{hdTaskId} with getDoc and source 'server'. Delete only if the server confirms the document is missing, done, or no longer assigned to that recipient. On any read error, skip. Cap deletions per run, for example at 10, and if the cap is hit, show a 'Reconciler paused: N alerts look orphaned' banner instead of continuing. Log what was deleted to a small Firestore reconcilerLog collection so either person can see it."
+   },
+   {
+    "severity": "major",
+    "area": "Offline writes / silent loss",
+    "problem": "Two write paths are lost when iOS or Android kills the installed app, and the design admits that happens on 'almost every' close. (1) The 'in-memory queue' for Calendar writes made without a token: 'If the token is missing, the write is queued until the user taps Load calendar'. (2) Firestore pending writes under memoryLocalCache: a task created underground or on bad signal is held only in memory until it syncs. Both disappear without any message. This contradicts the design's own principle that 'no failure is silent'. The memory cache was chosen to keep ID metadata off a lost phone, but the Firebase Auth session on that phone already grants live access to the same data (see the session-revocation issue). The memory cache therefore costs reliability and gives almost no security.",
+    "evidence": "The token broker 'Keeps failed user-event writes in an in-memory queue and replays them after reconnect'. The database section: 'The offline cache is the in-memory one (memoryLocalCache) ... the document index ... must not sit on a lost phone.' The cold-open flow confirms that the token and memory are discarded when the app is killed.",
+    "fix": "Calendar writes: drop the queue. The Save tap is itself a user gesture, so call requestAccessToken inside the Save handler when no token exists, and keep the editor open until the write succeeds or the user explicitly discards it. Firestore: either switch to persistentLocalCache and rely on the device lock plus the new session revocation (recommended, an honest trade-off), or keep the memory cache but show a 'Not saved yet' badge whenever hasPendingWrites is true and warn on visibilitychange. Write down which option was chosen and why."
+   },
+   {
+    "severity": "major",
+    "area": "Security headers vs Firebase Auth",
+    "problem": "Two of the specified headers are likely to break sign-in, and CSP Report-Only mode will not reveal either. (1) The design restricts the Firebase web API key to 'the hosting referrer' and also sends 'Referrer-Policy no-referrer'. HTTP-referrer key restrictions are evaluated against the Referer header. With no-referrer, requests to identitytoolkit and securetoken.googleapis.com arrive without one and can be rejected as referrer-blocked. (2) frame-ancestors 'none' is set site-wide, yet the design makes the Firebase auth iframe same-origin (authDomain is the hosting domain, '/__/auth/iframe' is framed by the app). If Hosting applies the header rule to /__/** as well, the app cannot frame its own auth helper. That breaks popup and redirect result handling and silent session refresh.",
+    "evidence": "Hosting: 'Security headers ... Referrer-Policy no-referrer ... frame-ancestors none'. google_setup: 'Restrict the Firebase web API key to the hosting referrer'. CSP: 'authDomain is the hosting domain, so the Firebase auth iframe is self'. Unverified this turn (search budget used up): whether Firebase Hosting custom headers apply to the reserved /__/ paths.",
+    "fix": "Use Referrer-Policy strict-origin-when-cross-origin, or strict-origin, so the origin still reaches the Google APIs. Use frame-ancestors 'self', not 'none'. Do not set Cross-Origin-Opener-Policy: same-origin, which breaks the GIS and Firebase popups. Leave it unset or use same-origin-allow-popups. Add Phase 0 T3b: sign in, refresh the token after more than an hour, and complete a redirect flow on both phones with the FINAL enforced headers, not Report-Only."
+   },
+   {
+    "severity": "major",
+    "area": "OAuth token identity",
+    "problem": "Nothing checks that a Google access token belongs to the signed-in person. login_hint is only a hint. On phones signed into several Google accounts (personal plus work, or the partner's account added once), the GIS chooser can return a token for a different account. The dashboard would then read and write as that account: events created as the wrong person, health checks run against the wrong calendars, and Deadlines writes attributed to the wrong person. In the Worker contingency, /google/connect could store another account's refresh token under the wrong uid permanently.",
+    "evidence": "Auth: 'GIS token model (initTokenClient) with login_hint set to the signed-in email'. The Worker stores tokens keyed by Firebase uid with no stated binding to the Google account's sub or email. The Apps Script research notes that multi-account sessions are common on phones and cause problems.",
+    "fix": "After every grant, call the tokeninfo endpoint (or userinfo, or calendarList.get('primary')) and compare the account's email and sub with the Firebase user. On mismatch, discard the token and show 'Wrong Google account selected'. In the Worker, the code exchange returns an id_token: verify its sub and email against the Firebase uid and email, and refuse to store a mismatch. Store the Google sub in users/{uid} on first connect."
+   },
+   {
+    "severity": "major",
+    "area": "Ownership, bus factor, separation",
+    "problem": "One person, 'the owner', alone holds the GCP/Firebase project, the OAuth clients, Firestore, Hosting and the GitHub repo. If that person's Google account is lost, deleted, inactive for 2 years or suspended, both people lose the app, the consent screen and all Firestore data. In a hostile separation the power is lopsided. The owner can deploy JavaScript that captures the partner's calendar.events and drive.file tokens, and the runbook step 'remove the leaving person's UID from firestore.rules and redeploy' is impossible for the non-owner if the owner is the one leaving. Home also lives in A's account, so B's joint history goes with A. 'A exports it as .ics for B' depends on A cooperating.",
+    "evidence": "Hosting: 'Deploys run from the owner's machine'. The separation runbook assumes the remaining person can redeploy rules. Calendars: 'Home ... Its data physically lives in A's account'.",
+    "fix": "Add the partner as a second Owner in the GCP project IAM and as a GitHub collaborator, with passkeys on both, and record this in the runbook. Rewrite the separation runbook so each person's protective steps are self-service and do not need the other's cooperation: revoke both OAuth clients at myaccount permissions, unshare your own primary and Deadlines calendar, remove the partner from your Drive folder, move your vault items. Make the quarterly export include a .ics export of Home by its owner, stored where both can reach it. State plainly that a project owner can technically read the other person's Google data through the app, and accept that in writing."
+   },
+   {
+    "severity": "major",
+    "area": "Backups / destructive writes",
+    "problem": "Either account, a client bug, or a compromised session can hard-delete every task, category and document record. Firestore on Spark has no point-in-time recovery or managed export, and backups are a manual button prompted quarterly, so up to 3 months of data can be lost. The category re-homing batch and the reconciler both mutate many documents automatically, which makes a bulk-delete bug plausible.",
+    "evidence": "Security: 'Firestore on Spark has no managed export, so the quarterly Google reminder prompts Export backup'. The rules list type and enum validation but do not restrict delete.",
+    "fix": "Deny hard deletes in the rules for tasks, categories and documents. Use soft delete (deletedAt, deletedBy), with a 'Recently deleted' view and a purge after 30 days performed by the client, gated by rules to documents already older than 30 days. Prompt Export monthly rather than quarterly, and show the 'last export' date on the Health page in amber after 35 days."
+   },
+   {
+    "severity": "major",
+    "area": "ID document exposure in Drive fallback",
+    "problem": "In Drive mode, all protection depends on folder permissions, and nothing watches them. One mis-tap in the Drive app, such as 'General access: Anyone with the link', exposes every ID scan in the folder. It goes unnoticed because the dashboard never reads permissions. The design also ignores copies outside the dashboard. Opening a webViewLink on a phone hands the file to the Drive app, which keeps previews and 'offline' copies. Downloads land in Files or Downloads, and vault apps cache decrypted files. These are the real device-loss leaks, not the dashboard.",
+    "evidence": "Documents module: 'The folder is shared with the partner as reader (permissions.create, sendNotificationEmail=false)'. There is no health check on permissions. Drive fallback: 'holder-owned, passkeys, no thumbnails' only.",
+    "fix": "Add a Health row: under drive.file, list the permissions on your own app-created folder and on each indexed file (permissions.list is allowed on files the app created). Go red if any permission has type 'anyone' or 'domain', or any user other than the partner. Add a runbook rule for ID files: never 'Make available offline', delete downloads after use, and set the vault app to biometric lock with an auto-lock of 1 minute or less. Specify the USB encryption tool (for example an encrypted APFS disk image or VeraCrypt), say where its passphrase is kept, and store the USB away from the paper originals (fire or burglary)."
+   },
+   {
+    "severity": "minor",
+    "area": "Notification delivery assumptions",
+    "problem": "T1 and T8 test whether reminders fire, not the device settings per calendar that silently suppress them. On Android, each Google calendar has its own sync and notification settings in the Google Calendar app. If someone hides or unsyncs their own Deadlines calendar, or follows the design's instruction to 'hide' the partner's calendar but hides the wrong one, popups can stop. If either person uses Apple's Calendar app through CalDAV instead of Google's app, Google's popup defaults may not apply at all. The Health page checks only server-side defaultReminders.",
+    "evidence": "Notifications: 'the Google Calendar mobile app must be installed with OS notifications allowed'. Calendars: 'Partner's Deadlines: NO notifications, and hide it from the list'. The health check reads calendarList defaultReminders only. Not re-verified this turn.",
+    "fix": "Add a device checklist to Setup with per-platform screenshots: own Deadlines calendar visible and synced in the Google Calendar app, notifications on, and Apple Calendar not used for alerts. Re-run the test pop-up after any phone change. Write each person's health result and lastTestPopupConfirmedAt to Firestore and show them on the partner's Health page ('B's alerts last verified 47 days ago'), because a person who rarely opens the app never sees their own red rows."
+   },
+   {
+    "severity": "minor",
+    "area": "Firestore rules: category depth",
+    "problem": "The rules cannot enforce 'depth capped at 2' as claimed. A rule can check that a new parent is top-level, but it cannot query whether the category being demoted has children, and two concurrent edits (A demotes Y under Z while B creates X under Y) can produce depth 3.",
+    "evidence": "Firestore + Security Rules: 'the two-level category limit (the parent's parentId must be null)'. Firestore rules support get() and exists() on known paths, but not collection queries.",
+    "fix": "Make depth structural. A category created with parentId == null stays top-level forever: the rules forbid changing parentId from null. A sub-category's parentId may change only to a document whose parentId is null. Under those rules depth 3 cannot occur. 'Promote a sub-category' becomes: create a new top-level category, move its tasks, archive the old one."
+   },
+   {
+    "severity": "minor",
+    "area": "Google API error handling",
+    "problem": "The token broker sends '401, 403 insufficient-scope or invalid_grant' to the reconnect banner and backs off on '403 rate limits'. A 403 or 404 caused by the partner removing calendar sharing (Deadlines or primary unshared, or a calendar deleted) is neither. Without its own path, the reconciler retries forever and shows a misleading 'Reconnect Google' or a generic 'pending'. Separation and sharing edits make this a normal event, not an edge case.",
+    "evidence": "Token broker responsibility text. Separation runbook: 'Unshare the primaries and both Deadlines calendars'.",
+    "fix": "Classify errors by the reason field in the error body: authError/401 means reconnect; insufficientPermissions means permission missing; rateLimitExceeded, userRateLimitExceeded, 429 and 5xx mean backoff; forbidden or notFound on a specific calendarId means 'Sharing of <calendar> was removed or changed', with a link to the Setup step. Stop retrying that calendar until Setup is re-run. Cap Calendar writes per session, for example 200, as a loop breaker."
+   },
+   {
+    "severity": "minor",
+    "area": "Contingency Worker",
+    "problem": "The contingency hardens storage but leaves several gaps. (1) Its trust anchor is the Firebase session (see the session-revocation issue). (2) Workers KV is eventually consistent, so a delete on revoke may take up to about a minute to take effect everywhere. (3) If the contingency is built and then little used, the refresh token's 6-month idle expiry applies. Reportedly, Google has also announced that OAuth clients inactive for about 6 months will be deleted (from memory; not verified this turn).",
+    "evidence": "Backend contingency description; research finding on the 6-month unused refresh-token expiry.",
+    "fix": "Have the Worker enforce the auth_time/sessionsValidAfter check and the Google sub binding. On revoke, also call Google's revoke endpoint and treat KV deletion as best-effort. Show 'Calendar connection last refreshed' on the Health page. Add a yearly runbook item to confirm both OAuth clients still exist in the Console."
+   },
+   {
+    "severity": "minor",
+    "area": "Token scope bleed",
+    "problem": "With include_granted_scopes=true, the single in-memory token issued once Documents has been used carries calendar.events plus drive.file. Every calendar session token then holds Drive access too, so an XSS hit during ordinary calendar use also reaches the user's app-created document folder.",
+    "evidence": "Auth layer 2: 'login_hint ... include_granted_scopes=true. Scopes are requested incrementally'.",
+    "fix": "Use two token clients: Calendar-only, and Drive-only requested on the Documents page without include_granted_scopes. Hold separate tokens and drop the Drive token on leaving Documents. Then verify the scopes each token actually received."
+   },
+   {
+    "severity": "minor",
+    "area": "Quota denial of service",
+    "problem": "The Firebase config is public by design. Anyone can create Firebase Auth users and hammer Firestore. Denied requests are reportedly still metered, so a stranger or a bot can exhaust the Spark daily read quota (50k). The app then fails closed for both people for the rest of the day. There is no bill, but a deadline-day outage is possible.",
+    "evidence": "Identity gate: 'Strangers can still create Firebase Auth user records, which is harmless because rules deny all data'. Spark quota figures come from the research. Metering of denied reads was not re-verified this turn.",
+    "fix": "Turn on Firebase App Check with the reCAPTCHA provider (free tier) and enforce it for Firestore after a monitoring week. Disable every Auth provider except Google, and turn on email-enumeration protection. Note the possibility in the runbook. Mitigation: Today's tasks still render from cache only if a persistent cache was chosen (see the offline-writes issue)."
+   },
+   {
+    "severity": "minor",
+    "area": "Service worker after compromise",
+    "problem": "If a malicious or broken build is ever deployed (one of the threats the design names: GitHub or Firebase takeover), the precaching service worker keeps serving it from cache on both phones even after a clean redeploy, until the service worker updates. There is no kill switch.",
+    "evidence": "App-shell service worker: 'Pre-caches only versioned static build files' with no update or kill policy stated.",
+    "fix": "Serve sw.js with Cache-Control: no-cache. On activation, call skipWaiting and clientsClaim, and show a 'New version, reload' prompt. Document an incident step: deploy a minimal self-unregistering service worker and set a Clear-Site-Data: \"cache\", \"storage\" header for a day, then revoke both OAuth clients' grants."
+   },
+   {
+    "severity": "minor",
+    "area": "Data minimisation in alert text",
+    "problem": "Alert titles copy the task title ('Due: <task title>') onto lock screens, Gmail reminder emails and the partner-visible Deadlines calendar. Users will type sensitive details into task titles, such as 'Email landlord passport no. \u2026' or medical items, and the design's minimisation rules only cover fields the app owns.",
+    "evidence": "DeadlineAlertEvent summary: 'Due: <task title>'.",
+    "fix": "Add a per-task 'Private alert text' toggle that writes 'Due: a task (open dashboard)'. Turn it on by default for the Admin > Documents and Health categories. Show a hint in the task editor when the title contains long digit runs."
+   },
+   {
+    "severity": "minor",
+    "area": "Reconciler stability",
+    "problem": "Two devices can 'repair' each other's alert events in a loop if they compute different specs. Possible causes: a stale cached UserProfile (time zone or defaultAlertTime just changed), Day.js time-zone data that differs between builds, or both editing the same alert at once. Each repair costs quota and can reset reminder timing.",
+    "evidence": "Reconciler: 'Patches the event on reschedule ... Runs after a token is available on any device'. There is no idempotency check beyond the ID.",
+    "fix": "Compute a specHash from Firestore fields only (start, end, zone, summary) and store it in alerts[recipient]. Patch only when the event differs from the stored hash. Send the event's etag with If-Match on patch, and on 412 re-read rather than overwrite."
+   },
+   {
+    "severity": "minor",
+    "area": "Home calendar ACL",
+    "problem": "Sharing Home as 'Make changes and manage sharing' lets B, or anyone who compromises B's account, make the joint calendar public or share it with third parties. Nothing would notice.",
+    "evidence": "Calendars step 1: 'Home ... shared with B as Make changes and manage sharing'.",
+    "fix": "Share Home with B as 'Make changes to events' unless B needs to manage sharing. If manage sharing is kept, add a Health row that reads Home's access settings. That needs calendar.acls.readonly, a separate scope that is not in the list, so the cheaper fix is a manual quarterly check in the runbook."
+   },
+   {
+    "severity": "minor",
+    "area": "Sign-in surfaces",
+    "problem": "Google blocks OAuth inside embedded webviews (the disallowed_useragent error). If either person opens the dashboard link from WhatsApp, Gmail or Instagram, sign-in fails with a confusing Google error. The design covers this for the Picker but not for sign-in.",
+    "evidence": "The research notes that in-app browsers break the Picker and cookies. The sign-in flow assumes Safari or the installed PWA.",
+    "fix": "Detect common in-app user agents and show 'Open in Safari/Chrome or the installed app'. Never share the dashboard URL in chat as the way to open it; use the home-screen icon."
+   },
+   {
+    "severity": "minor",
+    "area": "Vault and runbook circularity",
+    "problem": "The runbook, which covers lost phones, separation and death, is kept 'as a vault secure note'. The vault is exactly what may be unreachable in those situations: a lost device with a vault master password nobody remembers, a disabled account, or an E2EE recovery phrase that has been lost. Proton and Bitwarden also become new high-value accounts, and the design does not cover their recovery.",
+    "evidence": "Runbook component: 'linked from Settings and stored as a vault secure note'.",
+    "fix": "Keep a printed copy of the runbook and the vault recovery kit or phrase with the offline USB, in a different place from the paper IDs. Require 2FA or a passkey on the vault accounts too, and list them in the setup security checklist."
+   }
+  ],
+  "missing": [
+   "A serverless 'sign out all other devices' mechanism for Firebase sessions. Proposed: auth_time compared against sessionsValidAfter in the rules, plus the same check in the contingency Worker.",
+   "Phase 0 tests for: deleting an alert by hand and then reconciling with a deterministic ID (cancelled tombstone); a Google token from the wrong account on a multi-account phone; enforced headers (Referrer-Policy, frame-ancestors, COOP) during sign-in and refresh after more than an hour; session revocation (T9).",
+   "A second Owner on the GCP/Firebase project and the GitHub repo, and a plan for the project owner's account being lost or deleted, or the owner leaving.",
+   "A self-service separation runbook that the non-owner can carry out without the other person's cooperation, including retention or deletion of the departing person's data in Firestore and in exports.",
+   "An incident-response procedure for a suspected XSS, supply-chain compromise or malicious deploy: service-worker kill switch, Clear-Site-Data, revoking both OAuth clients, rotating Worker secrets.",
+   "Soft delete and a shorter backup cadence, given that Firestore on Spark has no point-in-time recovery.",
+   "Monitoring of the Drive folder and file permissions (no 'anyone with link') for the ID fallback mode.",
+   "Error classification for sharing that was revoked or changed (403/404 per calendar), separate from auth and quota errors, plus a write-loop breaker.",
+   "Health status shared across both people (each person's last verified alert test is visible to the other).",
+   "A device checklist for Android and iOS per-calendar sync and notifications, and an explicit 'do not use Apple Calendar or CalDAV for alerts' rule.",
+   "App Check (or an explicit accepted-risk note) against strangers exhausting the Spark Firestore quota.",
+   "Verification of these Google behaviours, which could not be searched this turn (search budget used up): reuse of deleted event IDs and whether a cancelled event can be restored; referrer checks on API keys with no-referrer; whether Firebase Hosting headers apply to /__/ reserved paths; metering of denied reads; deletion of inactive OAuth clients."
+  ]
+ },
+ {
+  "verdict": "The design is much better than the whiteboard, but it is not yet complete end to end.\n\n**Requirements that are met:**\n- **Req 1 (shared calendar):** met.\n- **Req 3 (tasks with categories):** mostly met.\n\n**Requirements that are only partly met:**\n- **Req 2 (individual calendars visible both ways):** only each person's primary calendar is covered. Joint invitations will show twice. The \"show on shared\" flag has broken semantics for recurring events. There are two confusingly similar \"share\" actions.\n- **Req 4 (deadline reminders):** the mechanism is right (each assignee gets an event on their own Deadlines calendar, using their own default reminders), but two failure paths remain:\n  - Writes that wait for a Google token are held only in memory and are lost when the phone kills the app.\n  - The rule \"on 409, ignore\" contradicts \"recreate alerts that were deleted by hand\". The result is a missing alert that the app reports as fine, which is the worst outcome for this requirement.\n- **Req 5 (documents):** has no lifecycle. Replace, renew, multi-page files, who may delete, and vault deep links are all unspecified.\n- **Req 6 (simple, mobile UI):** under-specified on states. A cold open while offline shows a blank screen, loading looks the same as empty, the update prompt is missing, and the \"partner not set up yet\" state is missing. On top of that, \"Home / Shared / Shared view / Home Documents\" naming plus a stack of banners that never dismiss works against \"simple, easy to follow, aesthetic\".\n\n**Fix before Phase 0:** the two blockers, the vocabulary, and the share-action redesign. Everything else can be fixed during the phases.",
+  "issues": [
+   {
+    "severity": "blocker",
+    "area": "Req 1/2/4: writes without a Google token",
+    "problem": "Calendar writes and alert writes made with no token are held in an in-memory queue. iOS and Android kill installed PWAs aggressively, so an event the user believes is saved can vanish with nothing recorded anywhere. Separately, tasks can be created from the Tasks tab without ever tapping 'Load calendar'. Their alerts then stay 'pending' until somebody happens to get a token. Both people could leave a deadline unalerted for days.",
+    "evidence": "From the design: 'If the token is missing, the write is queued until the user taps Load calendar'. 'Keeps failed user-event writes in an in-memory queue'. 'the token is held in a JS variable only'. 'Tasks and documents load immediately from Firestore'. The risks section admits 'Alerts left pending when nobody has a token at save time'. The research says requestAccessToken needs a user gesture.",
+    "fix": "Make Save the token-granting gesture. In the same tap handler, before any async work, call requestAccessToken whenever the save needs Google (any event save, or any task with a due date). Then write immediately. If the token is refused or the device is offline, do not queue the event: keep the sheet open with 'Not saved: connect Google' or 'You're offline'. For tasks, the Firestore write may proceed, but the task row shows a red 'Alert not set: tap to fix' rather than a passive banner. Remove the in-memory event queue from the design."
+   },
+   {
+    "severity": "blocker",
+    "area": "Req 4: reconciler and deterministic IDs",
+    "problem": "The design says a 409 on insert is 'simply ignored', and also says the reconciler 'recreates missing alerts (for example ones deleted by hand in Google Calendar)'. Google keeps deleted events as status=cancelled, and their IDs stay reserved. So recreating with the same deterministic ID returns 409, the app ignores it, the state stays or turns 'ok', and the alert silently never fires.",
+    "evidence": "From the design: 'If two devices insert at the same time, Google returns 409 and the second insert is simply ignored'. 'the reconciler recreates missing alerts (for example ones deleted by hand)'. The version is bumped only on 'reopened or re-added'. T7 is left to 'decide whether the version bump is needed'. The listing filter does not pass showDeleted, so cancelled events are invisible to the reconciler.",
+    "fix": "Specify how a 409 is handled. Do a GET on that ID. If it is confirmed and matches, mark the alert ok. If it is cancelled, bump the version and insert again (or restore it, if T7 shows restoring works). Never mark an alert ok without reading the event back. Also tell users in the editor and the event description: 'To stop reminders, tick the task. Deleting the alert in Google Calendar brings it back.' Otherwise the recreation looks like nagging."
+   },
+   {
+    "severity": "major",
+    "area": "Req 2: what counts as an 'individual calendar'",
+    "problem": "Only the two primary calendars are read and shared. Many people keep events on secondary calendars (Gym, Work, Kids) or on subscribed ones. Those are invisible to the partner and to the dashboard, so 'fully visible both ways' quietly fails.",
+    "evidence": "From the design: 'Fetches ... from A primary, B primary and Home'. Calendar setup shares only the primaries. The data model has a single primaryCalendarId per person.",
+    "fix": "In Setup, have each person tick which of their own calendars count as 'mine'. Store that as an array of calendar IDs. Add one checklist and health row per chosen calendar ('shared with B at See all event details'). The health check verifies that the partner can read each one."
+   },
+   {
+    "severity": "major",
+    "area": "Req 2/6: 'All' and 'Shared' views",
+    "problem": "Couples are often invited to the same event, and one partner often invites the other on their primary. That one event then exists in A's primary and in B's primary with the same iCalUID, so the merged view shows it twice. This looks buggy and defeats the point of a merged view.",
+    "evidence": "From the design: the merge 'Merges the A, B and Home calendars into one view'. No de-duplication rule is specified anywhere in the components, flows or UI sections.",
+    "fix": "De-duplicate on iCalUID (plus originalStartTime for recurring instances) and render one row with both people's initials. Also specify how declined invitations display: hide them, or strike them through, using attendees[self].responseStatus."
+   },
+   {
+    "severity": "major",
+    "area": "Req 2: show-on-shared for recurring events and invitations",
+    "problem": "The rule 'instance OR series parent' means a single occurrence can never be removed from the shared view once the series is flagged. The UI also never asks 'this event or all events in the series'. Two more gaps:\n- events.move only works for events the user organises. Invitations sitting on the user's primary (the common case) will fail.\n- The design does not say how move behaves for one instance of a series.",
+    "evidence": "From the design: 'personal events whose instance OR series parent ... has showOnShared='1''. 'the flag is set on the series parent'. 'Move to Home ... only for eventType=default'. That last condition says nothing about organizer or recurrence.",
+    "fix": "Precedence: an instance-level value ('1' or '0') wins over the series value. Show a 'This event / All events in series' choice when the toggle is changed on a recurring event. Hide or disable 'Move to Home' unless the user is the organizer and the event is not recurring, and give a one-line reason. For recurring events, send the user to Google Calendar."
+   },
+   {
+    "severity": "major",
+    "area": "Req 2/6: two share actions and the naming",
+    "problem": "Users face two near-identical actions: 'Also show in Shared view (dashboard only)' and 'Move to Home calendar'. Each has caveats that a non-engineer cannot predict. On top of that, the vocabulary collides: the 'Home' calendar, the 'Shared' view (Home plus flagged events), the 'Shared' task list, the 'Home Documents' folder and the 'Home dashboard'. The calendar chips say A/B while the task tabs say Mine/Partner's. This works against 'simple, easy to follow'.",
+    "evidence": "From the design: the Event sheet lists both actions. Calendar chips are 'Shared, A, B, All'. Task tabs are 'Mine / Partner's / Shared'. The folder is 'Home Documents \u2013 <name>'. The research itself warns 'If the couple live mostly in Google's app they will think it is broken'.",
+    "fix": "Fix one glossary everywhere. For example: calendar 'Ours' (the Google calendar), list 'Ours', and views 'Me / <Partner name> / Ours / Everything', using real first names rather than A/B/Mine. Replace the two actions with a single 'Share with <partner>' button that opens a two-option sheet with plain consequences: 'Show it in Ours here (stays on my calendar, <partner> gets no reminder)' and 'Move it to Ours (shows in Google Calendar too, both get reminders, leaves my calendar)'. Decide the default from the answer to user question 4, and put the other option under 'More'."
+   },
+   {
+    "severity": "major",
+    "area": "Req 2: flag helper text",
+    "problem": "A flagged event gives the partner no reminder, because partner-primary defaults are 'none'. The helper text only mentions visibility in Google's app. Users will assume 'shared' means 'B will be reminded'.",
+    "evidence": "From the design: notification defaults say 'Partner's primary: none'. The helper text is 'Won't appear on Home in the Google Calendar app; use Move to Home for that.'",
+    "fix": "Add 'and <partner> won't get a reminder' to the helper text and to the share sheet."
+   },
+   {
+    "severity": "major",
+    "area": "Req 6: offline, loading and empty states",
+    "problem": "The Firestore cache is memory-only and the service worker caches only the app shell. A cold open with no signal (on a train or abroad) therefore shows an empty app with no explanation. Abroad is exactly when the 'lost or stolen: who to call' note matters. The design also never separates 'loading' from 'empty', so 'Nothing due today' will flash before data arrives. No skeletons or loading states are specified anywhere.",
+    "evidence": "From the design: 'offline cache is the in-memory one (memoryLocalCache)'. 'Tasks reload from the network on each open'. The only empty state named is 'Nothing due today'. 'Pre-caches only versioned static build files'.",
+    "fix": "Specify three states for every list: loading (skeleton until the first snapshot arrives that is not from the cache), empty (friendly copy plus an action), and offline. For offline, show a full-width 'You're offline. Tasks, calendar and documents need a connection' card in the shell, driven by navigator.onLine plus Firestore errors. Show a 'Not synced yet' marker on rows with hasPendingWrites. Move the 'lost or stolen' notes into the vault, which has offline apps, and say so on the Document card."
+   },
+   {
+    "severity": "major",
+    "area": "Req 6: banner overload",
+    "problem": "Several banners are 'persistent, never auto-dismiss': Load calendar, Reconnect, N alerts pending, and any red health check. Most cold opens show at least one, often two. Today already stacks Overdue, Due today, Next 7 days, events, documents expiring, plus both people's overdue items. This is the opposite of calm and Notion-like.",
+    "evidence": "From the design: 'A banner area at the top of Today and Calendar holds persistent banners ... they never auto-dismiss'. Today 'always lists Overdue and Due soon for both people'. 'Documents expiring within their lead time' appear on Today, and a passport's lead time is 270 days.",
+    "fix": "Use a single status slot that shows only the highest-priority problem, ordered Reconnect > alerts not set > health red > Load calendar. Show the rest as a count badge on the avatar or Health page. Make the 'Load calendar' prompt an inline placeholder in the events section, not a banner. Today shows MY items by default with a collapsed '<Partner>'s overdue (n)' row. Documents show on Today only through their renewal task, never also as an expiring card."
+   },
+   {
+    "severity": "major",
+    "area": "Req 3: permissions on the partner's list and moving tasks",
+    "problem": "There are two ways to give B a task: put it in B's personal list, or put it in Shared assigned to B. The design does not say whether A may create, edit, tick or delete tasks in B's personal list. Changing a task's list silently forces a new assignee, for example Shared assigned to Both moved to A's list becomes assigned to A only, which deletes B's alert without warning.",
+    "evidence": "From the design: 'On a personal list the assignee is always the owner, so the assignee picker appears only on Shared'. Firestore rules list only allowlist and type checks, with no ownership rules for task list='A'|'B'. A 'Partner's' tab exists.",
+    "fix": "Decide and write down one rule: the partner's personal list is read-only apart from 'tick done', and assigning to the partner always goes through Ours. Enforce it in the rules: create/update of list X only by user X, except a status change. When a list change would change assignees, show an inline confirmation ('<Partner> will no longer be reminded')."
+   },
+   {
+    "severity": "major",
+    "area": "Req 3: enforcing two category levels",
+    "problem": "Firestore rules cannot query children. A rule of 'the parent's parentId must be null' therefore stops someone creating a third level under a sub-category, but it does not stop giving an existing top-level category that has its own children a parent. That produces depth 3. The claim 'Depth is capped at 2 in both the rules and the UI' is false for the rules.",
+    "evidence": "From the design: 'the two-level category limit (the parent's parentId must be null)'. Firestore rules can only get() known document paths; they cannot list children.",
+    "fix": "Either keep a childCount field on each category, maintained in the same batched write and checked by the rules (childCount==0 when setting parentId), or state honestly that the UI alone enforces the limit on re-parenting. Also specify what happens to sub-categories when their parent is archived or deleted: they move up to top level, or are archived with it, with a prompt. Show breadcrumbs ('Money \u203a Insurance') on every task chip so that duplicate leaf names stay clear."
+   },
+   {
+    "severity": "major",
+    "area": "Req 5: document lifecycle",
+    "problem": "Several document operations are missing:\n- There is no 'replace file' or 'renewed' flow. Ticking a renewal task leaves the old expiry date, so the card stays red and the next renewal task may never be created.\n- There is no rule on who may delete. B can delete A's index entry, but cannot delete A's Drive file (B is only a reader), so the file is orphaned.\n- A record holds exactly one driveFileId, but leases and insurance policies are multi-page phone scans.\n- The list that a renewal task lands in is unspecified.\n- 'Add by link' cannot check sharing under drive.file, so B may get 'Request access'.",
+    "evidence": "From the design: 'DocumentRecord ... driveFileId (nullable)' is a single value. The partner has 'READER access through the folder share'. Setting an expiry 'creates or updates ONE ordinary renewal task' but nothing defines completion. 'Add by link indexes files that were added straight in Drive'.",
+    "fix": "Add four things:\n- 'Mark renewed', which asks for the new expiry date, optionally replaces the file, completes the old task and creates the next one.\n- Delete only by the file's owner, through Firestore rules on driveOwner or createdBy, with 'Remove from dashboard' versus 'Delete file too'.\n- Either allow several files per record, or tell users to combine pages into one PDF using the Drive app's scan feature and show that tip in the Upload sheet.\n- Renewal tasks go in the holder's own list, or in Ours for holder=both.\nWhen a link is added, show a warning: 'Make sure this file is shared with <partner>.' Add states for an upload that fails part-way, a token that expires during a long resumable upload (get a new token and resume), and a full Drive (403 storageQuotaExceeded with a 'Your Drive is full' message)."
+   },
+   {
+    "severity": "major",
+    "area": "Req 5: vault links",
+    "problem": "'Open in vault' links probably will not work as designed. Proton Drive and Bitwarden item URLs open the web vault rather than the phone app, and an owner's Proton item path may not resolve in the partner's account. The easy workaround a user will reach for, a public 'share via link' URL, is a bearer link that would then sit in Firestore and give access to anyone who has it.",
+    "evidence": "From the design: DocumentRecord stores 'link (vault item URL ...)'. Requirement 5's most sensitive items are IDs. The research notes Proton sharing and per-file links only at a general level, with no deep-link testing.",
+    "fix": "Add a Phase 0 test of each candidate vault's item links on both phones and both accounts. The form should reject URLs that look like public share links, and the help text should say why. If item links fail, store a generic 'Open <vault app>' link plus the fixed item name ('A \u2013 Passport') to search for."
+   },
+   {
+    "severity": "major",
+    "area": "Req 4: phone setup and the deep link",
+    "problem": "Two problems with how alerts reach and leave the phone:\n- Pop-ups only fire if the Deadlines calendar is synced and enabled in the calendar app the person actually uses. On Android, calendars can have sync turned off individually. If a person uses Apple Calendar with their Google account, Google's reminder defaults may not apply as expected. Setup assumes the Google Calendar app without making this a step.\n- The 'dashboard deep link' in the alert's description opens Safari on iOS, not the installed PWA, and iOS keeps PWA storage separate, so the user lands on a sign-in screen in the middle of the task.",
+    "evidence": "From the design: 'Delivery: the Google Calendar mobile app must be installed' appears only as a precondition. The account-hardening step says 'Install the Google Calendar app on both phones' but has no calendar-sync step. The PWA flow says 'iOS keeps the installed app's storage separate from Safari's'. The event description is 'dashboard deep link only'.",
+    "fix": "Add a per-phone setup step and a health row: 'In the calendar app you use, Deadlines \u2013 <me> is visible and synced'. Run T8 and the test pop-up in the app each person really uses, and record which app that is. For iOS, change the description text to 'Open the Home app on your home screen to tick this off' plus the link, and use a link target that works when signed out (a sign-in page that then routes to the task)."
+   },
+   {
+    "severity": "major",
+    "area": "Req 4: partner not set up yet",
+    "problem": "Until B finishes setup, B's deadlinesCalendarId is null and B's primary cannot be read. A's tasks assigned to B or Both cannot get B's alert, and A's calendar views have holes. The design defines no 'waiting for partner' state, and the B row of the alerts map has nowhere to go.",
+    "evidence": "From the design: the UserProfile has deadlinesCalendarId. In setup the owner redeploys the rules only after B reports their UID. No UI state covers a missing partner.",
+    "fix": "Add a 'Waiting for <partner> to finish setup' card on Today and Health. In the assignee picker and the alert preview, show '<Partner> won't be reminded until they finish setup'. Keep B's alert state 'pending' and flush it automatically once B's calendar ID appears."
+   },
+   {
+    "severity": "minor",
+    "area": "Req 1: event editing",
+    "problem": "The Event sheet has no Delete action, no confirm or undo, and no rule for Home events that have guests. Because every write uses sendUpdates=none, editing an event with outside guests leaves those guests with stale details. Recurring events cannot be created in the dashboard at all, yet the event flow does not say this.",
+    "evidence": "From the design: the Event sheet lists the fields plus toggle, move and open-in-Google, and nothing for deletion. 'every app write uses sendUpdates=none'. 'Open in Google Calendar ... for creating recurring events'.",
+    "fix": "Add Delete with an undo snackbar (or a confirmation for Home events). If an event has attendees, send editing to Google Calendar, or ask 'Notify guests?'. Add a visible 'Repeats? Set it up in Google Calendar' link in the sheet."
+   },
+   {
+    "severity": "minor",
+    "area": "Req 3: completing tasks",
+    "problem": "A mis-tap on a 44 px checkbox immediately deletes Google alert events. There is no undo and no 'Completed' view, completed rows pile up indefinitely, and the sortOrder field exists with no reorder UI or stated default sort.",
+    "evidence": "From the design: completing 'deletes both events and records completedBy'. 'Completed rows show Done by B'. The data model has sortOrder, and 'no drag-and-drop'.",
+    "fix": "Show an undo snackbar for about 5 seconds and delay deleting the alert until it expires. Add a 'Show completed (last 30 days)' toggle. Set the default sort to overdue, then due date and time, then created date. Reordering in the category manager uses up and down buttons."
+   },
+   {
+    "severity": "minor",
+    "area": "Req 6: mobile input and search",
+    "problem": "The phone UI has no search: search exists only in the desktop sidebar, even though the research says search and smart views are the main way people navigate. Date and time picking in Mantine popovers inside a bottom sheet is fiddly on phones.",
+    "evidence": "From the design: 'Desktop and tablet: a left sidebar with search'. The phone layout lists only tabs, the + button and the avatar menu. The research says 'Make Today, Upcoming ... plus search the main way people navigate'.",
+    "fix": "Put a search icon in the Tasks and Docs headers on phones. Use the native date and time inputs on touch devices, keeping the Today, Tomorrow and Pick chips. Default a new item's list or calendar to the current filter: creating from Ours goes to Ours."
+   },
+   {
+    "severity": "minor",
+    "area": "Health checks",
+    "problem": "Several health checks do not work as designed:\n- Running 'a test write and delete on the partner's Deadlines calendar' on every open creates churn in the partner's Google calendar, and could trigger change emails if the partner has change notifications on.\n- Health checks cannot run on a cold open without a token, so the banners show stale results.\n- B is asked to self-attest 'consentInProduction', which only the owner can know.",
+    "evidence": "From the design: 'The live checks are re-run on every open', and the list includes 'a test write and delete on the partner's Deadlines calendar succeeds'. The setupChecks are self-attested booleans on each profile.",
+    "fix": "On each open run only read checks, and only once a token exists, labelled 'last checked HH:MM'. Run the write test during setup and after any 403. Move owner-only checks to household settings, editable only by the owner."
+   },
+   {
+    "severity": "minor",
+    "area": "Sign-in UX",
+    "problem": "There are two separate Google prompts (Firebase sign-in, then a GIS consent popup), then the 'unverified app' warning, then copying a UID to the owner. For the non-owner partner this is scary and confusing. A phone signed into several Google accounts can also hand GIS the wrong account, even with login_hint.",
+    "evidence": "From the design: setup steps 4 and 5 are separate, and the step reads 'tell the owner their Firebase UID, shown in Settings'. The research reports Apps Script multi-account bugs and says GIS popup behaviour varies.",
+    "fix": "Before the consent step, show a screenshot of the warning with 'This is expected: tap Advanced, then Go to...'. After each grant, check that the token's account email matches the Firebase email, and if not show 'Wrong Google account: switch'. Consider dropping the UID-binding redeploy and relying on email, email_verified and the google.com provider, or at least show the UID on the 'private' screen."
+   },
+   {
+    "severity": "minor",
+    "area": "PWA updates",
+    "problem": "The design does not say what happens when a new version is deployed. A cached old shell can keep running against new rules that ban unknown fields, or the reverse, and writes fail with permission-denied while the user sees nothing useful. A misdeployed rule also shows as a blank app.",
+    "evidence": "From the design: 'Workbox precache (shell only)'. The rules 'ban unknown fields'. No update or permission-denied state is listed.",
+    "fix": "Add an 'Update available, tap to reload' toast driven by the waiting service worker. Map Firestore permission-denied to a clear 'Can't load your data (access). Tell <owner>' screen. Deploy order: rules that accept old and new data first, then the client."
+   },
+   {
+    "severity": "minor",
+    "area": "Req 3: new assignments",
+    "problem": "If B assigns A a task with no due date, A is never told: no alert is created and nothing marks it as new. 'Assigned to me' exists only as a filter.",
+    "evidence": "From the design: alerts are created only for tasks with dueDate. The Tasks smart filters include 'Assigned to me', with no unseen state.",
+    "fix": "Store lastSeenAt per user and show a small 'New from <partner> (n)' marker on the Tasks tab and in the Today header. This is not a new feature, just the minimum feedback the assignment requirement needs."
+   },
+   {
+    "severity": "minor",
+    "area": "Req 4: alert patching and error copy",
+    "problem": "The design patches alert events only on reschedule. Changing a task's title or time zone leaves stale text on the alert. The 'error' alert state has no message or next step, for example after a 403 because the partner unshared their Deadlines calendar.",
+    "evidence": "From the design: 'Patches the event on reschedule'. alerts.state is 'ok'|'pending'|'error' with lastError, and no UI copy is defined for it.",
+    "fix": "Patch the alert on any change to title, due date, time, time zone or assignees. Define error copy per cause ('<Partner>'s Deadlines calendar isn't shared with you anymore: ask them to re-share', 'Google disconnected: reconnect'), each with one action."
+   },
+   {
+    "severity": "minor",
+    "area": "Req 6: visual polish",
+    "problem": "Mantine's default look is not Notion-like, which the research says plainly. 12 tokens alone will not get there without overriding component defaults such as radius, shadows, input chrome and focus rings.",
+    "evidence": "The research says 'the default look is less Notion-like'. The design's visual language lists only the tokens, with no theme-override plan.",
+    "fix": "Add a Phase 1 task: a Mantine theme override (radius, no shadows, borderless inputs on hover, a type scale) plus a one-page visual check of the Today, Tasks and Event sheet mock screens on a 375 px phone before Phase 2."
+   }
+  ],
+  "missing": [
+   "Choosing which calendars count as each person's 'individual' calendars (beyond the primary), and sharing and health-checking each one",
+   "De-duplicating joint invitations on iCalUID, and how declined invitations are shown",
+   "A 'this event or the whole series' choice for the show-on-shared flag, with the instance value taking precedence",
+   "A rule that 'Move to Home' is offered only to the organizer and only for non-recurring events",
+   "A glossary with one name each for the shared calendar, the shared view and the shared list, using real first names instead of A/B/Mine",
+   "A single 'Share with <partner>' sheet that explains the consequences of each option, including whether the partner gets a reminder",
+   "Save as the user tap that gets the Google token; no in-memory queue for event writes",
+   "Handling of a 409 by reading the event back, and bumping the version when it is cancelled",
+   "Per-phone setup and a health row: the Deadlines calendar is synced and visible in the calendar app actually used",
+   "Loading, empty, offline and 'not synced yet' states for every list and screen",
+   "A 'waiting for partner to finish setup' state and its effect on alerts",
+   "An 'update available' toast, and a screen for permission-denied or a misdeployed rule",
+   "Event deletion with undo, and a rule for editing events that have guests",
+   "Undo when completing a task, a 'Show completed' view and a default sort order",
+   "Rules for who may create, edit, tick or delete tasks in the partner's personal list, and a confirmation when moving a task between lists changes its assignees",
+   "Enforcement of the two-level limit in Firestore rules when a category is re-parented (childCount), and what happens to sub-categories when their parent is deleted",
+   "Document 'Mark renewed / replace file' flow, delete only by owner, multi-page documents, and which list a renewal task belongs to",
+   "Upload states: interrupted, token expired during upload, Drive storage full",
+   "A Phase 0 test of vault deep links, and blocking public share links from being saved",
+   "An alert deep link that works on iOS, where links open in Safari rather than the installed app",
+   "Search on phones; native date and time inputs on touch devices",
+   "A 'new from partner' marker for assignments",
+   "Error messages for each alert-error cause",
+   "A Mantine theme override plan so the look is actually Notion-like"
+  ]
+ }
+]
