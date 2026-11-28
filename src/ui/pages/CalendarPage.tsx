@@ -9,7 +9,7 @@
  */
 import { Group, SegmentedControl, Stack, Text, Title } from '@mantine/core';
 import { IconCalendarOff } from '@tabler/icons-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import type { CalendarView } from '../../domain/calendarMerge';
 import type { ISODate, MergedEvent } from '../../domain/types';
 import { useCalendar } from '../../state/useCalendar';
@@ -29,10 +29,13 @@ import { userMessageFor } from '../../services/google/errors';
 import { AgendaList } from '../calendar/AgendaList';
 import { FilterChips } from '../calendar/FilterChips';
 import { LoadCalendarPlaceholder } from '../calendar/LoadCalendarPlaceholder';
-import { MonthWeekGrid, type GridView } from '../calendar/MonthWeekGrid';
+import type { GridView } from '../calendar/MonthWeekGrid';
 import { readCalendarPrefs, tasksForView, writeCalendarPrefs, type CalendarPrefs } from '../calendar/calendarUi';
 import { eventRef, usePendingDeletes } from '../calendar/pendingDeletes';
 import { useToday } from '../calendar/useToday';
+
+// Desktop-only grid (@mantine/schedule) is loaded on demand so phones never download it.
+const MonthWeekGrid = lazy(() => import('../calendar/MonthWeekGrid').then((m) => ({ default: m.MonthWeekGrid })));
 
 export function CalendarPage() {
   const desktop = useIsDesktop();
@@ -130,16 +133,18 @@ export function CalendarPage() {
           empty={cal.needsToken ? null : emptyEvents}
         />
       ) : (
-        <MonthWeekGrid
-          view={layout as GridView}
-          onViewChange={(v) => updatePrefs({ layout: v })}
-          date={selected}
-          onDateChange={setSelected}
-          events={cal.needsToken ? [] : events}
-          tasks={chips}
-          timeZone={cal.timeZone}
-          onOpenEvent={openEvent}
-        />
+        <Suspense fallback={<ListSkeleton rows={5} label="Loading calendar grid" />}>
+          <MonthWeekGrid
+            view={layout as GridView}
+            onViewChange={(v) => updatePrefs({ layout: v })}
+            date={selected}
+            onDateChange={setSelected}
+            events={cal.needsToken ? [] : events}
+            tasks={chips}
+            timeZone={cal.timeZone}
+            onOpenEvent={openEvent}
+          />
+        </Suspense>
       )}
     </Stack>
   );

@@ -28,6 +28,19 @@ export interface MonthWeekGridProps {
 
 const GRID_VIEWS = ['week', 'month'] as const;
 
+/** Hour the week grid starts at: 07:00, or earlier when a timed item starts earlier (never hides one). */
+export function weekStartTime(items: { start: string | Date; end: string | Date }[]): string {
+  let hour = 7;
+  for (const it of items) {
+    if (typeof it.start !== 'string' || typeof it.end !== 'string') continue;
+    const allDayLike = it.start.endsWith(' 00:00:00') && it.end.endsWith(' 00:00:00');
+    if (allDayLike) continue;
+    const h = Number(it.start.slice(11, 13));
+    if (Number.isFinite(h)) hour = Math.min(hour, h);
+  }
+  return `${String(hour).padStart(2, '0')}:00:00`;
+}
+
 function isPayload(p: unknown): p is GridItemPayload {
   return typeof p === 'object' && p != null && 'kind' in p && 'key' in p;
 }
@@ -88,7 +101,7 @@ export function MonthWeekGrid({ view, onViewChange, date, onDateChange, events, 
         withEventResize={false}
         withDragSlotSelect={false}
         monthViewProps={{ ...headerProps, maxEventsPerDay: 3, firstDayOfWeek: 1 }}
-        weekViewProps={{ ...headerProps, firstDayOfWeek: 1 }}
+        weekViewProps={{ ...headerProps, firstDayOfWeek: 1, startTime: weekStartTime(items) }}
         radius="md"
       />
     </div>

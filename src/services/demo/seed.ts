@@ -2,10 +2,11 @@
  * Demo seed: visibly example data for Asha (A) and Ben (B), relative to "now". OWNER: data-builder.
  * - starter categories; ~12 to-dos across Asha's, Ben's and Ours lists (overdue / due today /
  *   next week / undated / done / both) plus one renewal to-do per document;
- * - 4 documents: Asha's passport (vault, ~8 months to expiry), Ben's driving licence (vault),
- *   the flat lease (Drive, Asha's folder) and home insurance (Drive, Ben's folder, expiring soon);
- * - ~18 calendar entries over the next two weeks on Asha's primary + work calendar, Ben's primary
- *   and Ours: one joint invitation on both primaries (same id + iCalUID), a weekly series with one
+ * - 4 documents: Asha's passport (Drive, her IDs folder, ~8 months to expiry), Ben's driving
+ *   licence (Drive, his IDs folder), the flat lease (Drive, Asha's folder) and home insurance
+ *   (Drive, Ben's folder, expiring soon). ID storage mode is 'drive' (owner addendum: no vault);
+ * - ~20 calendar entries over the next two weeks on Asha's primary + Work calendar, Ben's primary
+ *   + Gym calendar and Ours: one joint invitation on both primaries (same id + iCalUID), a weekly series with one
  *   flagged instance, a Private event on Ben's calendar, a declined invitation, a past event;
  * - empty Deadlines calendars: the app's real reconciler creates the alert events once a calendar
  *   token is granted ("Load calendar").
@@ -32,12 +33,15 @@ export const DEMO_CALENDARS = {
   A: DEMO_PEOPLE.A.email,
   B: DEMO_PEOPLE.B.email,
   aWork: 'demo-asha-work@group.calendar.google.com',
+  bGym: 'demo-ben-gym@group.calendar.google.com',
   ours: 'demo-ours@group.calendar.google.com',
   deadlinesA: 'demo-deadlines-asha@group.calendar.google.com',
   deadlinesB: 'demo-deadlines-ben@group.calendar.google.com',
 } as const;
 
 export const DEMO_FOLDERS: Record<Role, string> = { A: 'demo-folder-asha', B: 'demo-folder-ben' };
+/** The "IDs" subfolder inside each person's documents folder. */
+export const DEMO_IDS_FOLDERS: Record<Role, string> = { A: 'demo-folder-asha-ids', B: 'demo-folder-ben-ids' };
 
 export interface DemoLogEntry {
   at: ISOTimestamp; by: Role; action: 'insert' | 'patch' | 'delete' | 'recreate' | 'paused';
@@ -77,7 +81,7 @@ function profiles(now: Date): Record<Role, UserProfile> {
       lastTestPopupConfirmedAt: iso(minus(now, 20)), setupChecks: { ...checks },
     },
     B: {
-      ...base('B'), primaryCalendarId: DEMO_CALENDARS.B, deadlinesCalendarId: DEMO_CALENDARS.deadlinesB,
+      ...base('B'), primaryCalendarId: DEMO_CALENDARS.B, extraCalendarIds: [DEMO_CALENDARS.bGym], deadlinesCalendarId: DEMO_CALENDARS.deadlinesB,
       docsFolderId: DEMO_FOLDERS.B, phoneCalendarApp: 'apple', lastTestPopupConfirmedAt: iso(minus(now, 18)), setupChecks: { ...checks },
     },
   };
@@ -86,7 +90,7 @@ function profiles(now: Date): Record<Role, UserProfile> {
 function household(): Household {
   return {
     ...DEFAULT_HOUSEHOLD, renewalLeadDays: { ...DEFAULT_HOUSEHOLD.renewalLeadDays },
-    oursCalendarId: DEMO_CALENDARS.ours, oursCalendarOwner: 'A', idStorageMode: 'vault', vaultName: 'proton', vaultUrl: 'https://pass.proton.me',
+    oursCalendarId: DEMO_CALENDARS.ours, oursCalendarOwner: 'A', idStorageMode: 'drive', vaultName: null, vaultUrl: null,
   };
 }
 
@@ -137,13 +141,13 @@ function documents(now: Date, today: ISODate): { docs: DocumentRecord[]; files: 
   });
   const docs = [
     buildDocument(input({
-      title: 'Asha – Passport', docType: 'passport', holder: 'A', location: 'vault',
-      link: 'https://pass.proton.me/u/0/vault/demo-passport-item', expiryDate: addDays(today, 245),
+      title: 'Asha – Passport', docType: 'passport', isIdentity: true, holder: 'A', location: 'drive',
+      link: demoWebViewLink('demo-file-passport'), driveFileId: 'demo-file-passport', driveOwner: 'A', expiryDate: addDays(today, 300),
       lostOrStolenNote: 'Report it lost on GOV.UK straight away, then tell the bank. Original kept in the document box.',
     }), 'A', created(40), 'demo-doc-passport'),
     buildDocument(input({
-      title: 'Ben – Driving licence', docType: 'drivingLicence', holder: 'B', location: 'vault',
-      link: 'https://pass.proton.me/u/0/vault/demo-licence-item', expiryDate: addDays(today, 430),
+      title: 'Ben – Driving licence', docType: 'drivingLicence', isIdentity: true, holder: 'B', location: 'drive',
+      link: demoWebViewLink('demo-file-licence'), driveFileId: 'demo-file-licence', driveOwner: 'B', expiryDate: addDays(today, 430),
       lostOrStolenNote: 'Report it lost to the DVLA online and order a replacement.',
     }), 'B', created(38), 'demo-doc-licence'),
     buildDocument(input({
@@ -153,28 +157,38 @@ function documents(now: Date, today: ISODate): { docs: DocumentRecord[]; files: 
     }), 'A', created(35), 'demo-doc-lease'),
     buildDocument(input({
       title: 'Home insurance', docType: 'insurance', holder: 'both', location: 'drive', categoryId: starterCategoryId('Money', 'Insurance'),
-      link: demoWebViewLink('demo-file-insurance'), driveFileId: 'demo-file-insurance', driveOwner: 'B', expiryDate: addDays(today, 28),
+      link: demoWebViewLink('demo-file-insurance'), driveFileId: 'demo-file-insurance', driveOwner: 'B', expiryDate: addDays(today, 35),
       lostOrStolenNote: 'Claims line is on the insurer’s website.',
     }), 'B', created(30), 'demo-doc-insurance'),
   ];
   const folder = (role: Role, days: number): DemoDriveFile => ({
     id: DEMO_FOLDERS[role], name: `Documents · ${DEMO_PEOPLE[role].name}`, mimeType: 'application/vnd.google-apps.folder', size: null,
-    parents: [], owner: role, appProperties: {}, trashed: false, createdTime: created(days),
+    parents: [], owner: role, appProperties: { hdKind: 'folder' }, trashed: false, createdTime: created(days),
     permissions: [
       { id: `perm-owner-${role}`, type: 'user', role: 'owner', emailAddress: DEMO_PEOPLE[role].email },
       { id: `perm-reader-${role}`, type: 'user', role: 'reader', emailAddress: DEMO_PEOPLE[role === 'A' ? 'B' : 'A'].email },
     ],
   });
-  const file = (id: string, name: string, role: Role, docId: string, type: string, size: number, days: number): DemoDriveFile => ({
-    id, name, mimeType: 'application/pdf', size, parents: [DEMO_FOLDERS[role]], owner: role, trashed: false, createdTime: created(days),
-    appProperties: { hdDocId: docId, hdType: type, hdHolder: 'both' },
+  const idsFolder = (role: Role, days: number): DemoDriveFile => ({
+    id: DEMO_IDS_FOLDERS[role], name: 'IDs', mimeType: 'application/vnd.google-apps.folder', size: null,
+    parents: [DEMO_FOLDERS[role]], owner: role, appProperties: { hdKind: 'subfolder' }, trashed: false, createdTime: created(days),
+    permissions: [
+      { id: `perm-owner-${role}`, type: 'user', role: 'owner', emailAddress: DEMO_PEOPLE[role].email },
+      { id: `perm-reader-ids-${role}`, type: 'user', role: 'reader', emailAddress: DEMO_PEOPLE[role === 'A' ? 'B' : 'A'].email },
+    ],
+  });
+  const file = (id: string, name: string, role: Role, docId: string, type: string, size: number, days: number, opts: { holder?: string; parent?: string } = {}): DemoDriveFile => ({
+    id, name, mimeType: 'application/pdf', size, parents: [opts.parent ?? DEMO_FOLDERS[role]], owner: role, trashed: false, createdTime: created(days),
+    appProperties: { hdDocId: docId, hdType: type, hdHolder: opts.holder ?? 'both' },
     permissions: [{ id: `perm-owner-${role}`, type: 'user', role: 'owner', emailAddress: DEMO_PEOPLE[role].email }],
   });
   const year = Number(today.slice(0, 4));
   return {
     docs,
     files: [
-      folder('A', 45), folder('B', 44),
+      folder('A', 45), folder('B', 44), idsFolder('A', 45), idsFolder('B', 44),
+      file('demo-file-passport', `Asha – Passport – ${year}`, 'A', 'demo-doc-passport', 'passport', 912_455, 40, { holder: 'A', parent: DEMO_IDS_FOLDERS.A }),
+      file('demo-file-licence', `Ben – Driving licence – ${year}`, 'B', 'demo-doc-licence', 'drivingLicence', 644_020, 38, { holder: 'B', parent: DEMO_IDS_FOLDERS.B }),
       file('demo-file-lease', `Shared – Lease – ${year}`, 'A', 'demo-doc-lease', 'lease', 482_133, 35),
       file('demo-file-insurance', `Shared – Home insurance – ${year}`, 'B', 'demo-doc-insurance', 'insurance', 1_204_771, 30),
     ],
@@ -187,6 +201,7 @@ function calendars(): DemoCalendarMeta[] {
     { id: DEMO_CALENDARS.A, summary: DEMO_PEOPLE.A.email, owner: 'A', kind: 'primary', timeZone: DEMO_ZONE, defaultReminders: [{ method: 'popup', minutes: 10 }] },
     { id: DEMO_CALENDARS.aWork, summary: 'Asha · Work', owner: 'A', kind: 'extra', timeZone: DEMO_ZONE, defaultReminders: [{ method: 'popup', minutes: 10 }] },
     { id: DEMO_CALENDARS.B, summary: DEMO_PEOPLE.B.email, owner: 'B', kind: 'primary', timeZone: DEMO_ZONE, defaultReminders: [{ method: 'popup', minutes: 30 }] },
+    { id: DEMO_CALENDARS.bGym, summary: 'Ben · Gym', owner: 'B', kind: 'extra', timeZone: DEMO_ZONE, defaultReminders: [{ method: 'popup', minutes: 30 }] },
     { id: DEMO_CALENDARS.ours, summary: 'Ours', owner: 'A', kind: 'ours', timeZone: DEMO_ZONE, defaultReminders: [{ method: 'popup', minutes: 60 }] },
     { id: DEMO_CALENDARS.deadlinesA, summary: `Deadlines · ${DEMO_PEOPLE.A.name}`, owner: 'A', kind: 'deadlines', timeZone: DEMO_ZONE, defaultReminders: deadlineReminders },
     { id: DEMO_CALENDARS.deadlinesB, summary: `Deadlines · ${DEMO_PEOPLE.B.name}`, owner: 'B', kind: 'deadlines', timeZone: DEMO_ZONE, defaultReminders: deadlineReminders },
@@ -253,6 +268,11 @@ function events(now: Date, today: ISODate): Record<string, RawEvent[]> {
         attendees: [{ email: 'sam.taylor@example.org', displayName: 'Sam Taylor', responseStatus: 'accepted', organizer: true }, who('B', 'declined')],
       }),
       timed(DEMO_CALENDARS.B, 'haircut', 'Haircut', 12, '11:00', 30),
+    ],
+    [DEMO_CALENDARS.bGym]: [
+      timed(DEMO_CALENDARS.bGym, 'gym-legs', 'Gym: legs', 1, '07:00', 60, { location: 'Pure Gym' }),
+      timed(DEMO_CALENDARS.bGym, 'gym-swim', 'Swim', 4, '07:30', 45, { location: 'Leisure centre pool' }),
+      timed(DEMO_CALENDARS.bGym, 'gym-upper', 'Gym: upper body', 8, '07:00', 60, { location: 'Pure Gym' }),
     ],
     [DEMO_CALENDARS.ours]: [
       timed(DEMO_CALENDARS.ours, 'cinema', 'Cinema night', -3, '19:30', 150),

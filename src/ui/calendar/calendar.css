@@ -4,3 +4,9 @@
 .duo-cal-day + .duo-cal-day { border-top: 1px solid var(--duo-border); }
 .duo-cal-grid .mantine-ScheduleEvent-event,
 .duo-cal-grid [data-event] { font-size: 12px; }
+
+/* Integrator: the page already has the Agenda / Week / Month switch, so hide the grid's own copy,
+   and keep weekend day numbers in the normal text colour (calm, no red). */
+.duo-cal-grid .mantine-ScheduleHeader-viewSelect,
+.duo-cal-grid [class*="m_5998194a"] { display: none !important; }
+.duo-cal-grid [data-weekend]:not([data-outside]) { color: inherit; }

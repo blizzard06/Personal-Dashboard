@@ -63,12 +63,22 @@ export interface CalendarClient {
 }
 export interface DriveFileInfo { id: string; name: string; webViewLink: string; size: number | null }
 export interface DrivePermission { id: string; type: 'user' | 'group' | 'domain' | 'anyone'; role: string; emailAddress?: string }
+export interface DriveUploadOptions {
+  folderId: string; name: string; appProperties: Record<string, string>;
+  onProgress?: (fraction: number) => void; signal?: AbortSignal;
+  /** 'sheet': ask Drive to convert the upload (text/csv) into a Google Sheet. */
+  convertTo?: 'sheet';
+}
 export interface DriveClient {
   ensureOwnFolder(name: string): Promise<string>;
+  /** Finds or creates an app-created subfolder (e.g. "IDs") inside one of my folders. Idempotent. */
+  ensureSubfolder(parentId: string, name: string): Promise<string>;
   shareWithReader(fileId: string, email: string): Promise<void>; // sendNotificationEmail=false
-  upload(file: File, opts: { folderId: string; name: string; appProperties: Record<string, string>; onProgress?: (fraction: number) => void; signal?: AbortSignal }): Promise<DriveFileInfo>; // resumable
+  upload(file: File, opts: DriveUploadOptions): Promise<DriveFileInfo>; // resumable
   listPermissions(fileId: string): Promise<DrivePermission[]>;
   getFile(fileId: string): Promise<DriveFileInfo | null>;
+  /** Moves a file I own to the Drive trash (recoverable for 30 days). A missing file resolves. */
+  deleteFile(fileId: string): Promise<void>;
 }
 export interface Backend { mode: 'demo' | 'live'; auth: AuthService; store: DataStore; tokens: TokenBroker; calendar: CalendarClient; drive: DriveClient; demo?: { viewAs(role: Role): void; reset(): void } }
 

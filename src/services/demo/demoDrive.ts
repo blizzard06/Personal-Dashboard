@@ -14,6 +14,7 @@ import { GoogleApiError } from '../google/errors';
 
 export const DEMO_DRIVE_MAX_FILE_BYTES = 50 * 1024 * 1024;
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
+const SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
 
 export interface DemoDriveFile {
   id: string;
@@ -71,13 +72,23 @@ export function createDemoDriveClient(deps: DemoDriveDeps): DriveClient {
     const f = deps.state().files.find((x) => x.id === fileId);
     return f && !f.trashed && f.owner === deps.viewer() ? f : null;
   }
+  /** Own permissions plus everything inherited from ancestor folders (like Drive). */
   function effectivePermissions(f: DemoDriveFile): DrivePermission[] {
     const all = [...f.permissions];
-    for (const pid of f.parents) {
-      const parent = deps.state().files.find((x) => x.id === pid);
-      for (const p of parent?.permissions ?? []) {
-        if (!all.some((q) => q.type === p.type && q.emailAddress === p.emailAddress)) all.push(p);
+    const seen = new Set<string>([f.id]);
+    let frontier = [...f.parents];
+    while (frontier.length) {
+      const next: string[] = [];
+      for (const pid of frontier) {
+        if (seen.has(pid)) continue;
+        seen.add(pid);
+        const parent = deps.state().files.find((x) => x.id === pid);
+        for (const p of parent?.permissions ?? []) {
+          if (!all.some((q) => q.type === p.type && q.emailAddress === p.emailAddress)) all.push(p);
+        }
+        next.push(...(parent?.parents ?? []));
       }
+      frontier = next;
     }
     return all.map((p) => ({ ...p }));
   }
@@ -89,10 +100,24 @@ export function createDemoDriveClient(deps: DemoDriveDeps): DriveClient {
   return {
     async ensureOwnFolder(name) {
       await begin();
-      const existing = deps.state().files.find((f) => f.mimeType === FOLDER_MIME && f.owner === deps.viewer() && f.name === name && !f.trashed);
+      const existing = deps.state().files.find((f) => f.mimeType === FOLDER_MIME && f.owner === deps.viewer() && f.name === name && !f.trashed && f.parents.length === 0);
       if (existing) return existing.id;
       const folder: DemoDriveFile = {
-        id: newDriveId(), name, mimeType: FOLDER_MIME, size: null, parents: [], owner: deps.viewer(), appProperties: {},
+        id: newDriveId(), name, mimeType: FOLDER_MIME, size: null, parents: [], owner: deps.viewer(), appProperties: { hdKind: 'folder' },
+        permissions: [ownerPermission()], trashed: false, createdTime: deps.now().toISOString(),
+      };
+      deps.mutate((s) => { s.files = [...s.files, folder]; });
+      return folder.id;
+    },
+
+    async ensureSubfolder(parentId, name) {
+      await begin();
+      const parent = mine(parentId);
+      if (!parent || parent.mimeType !== FOLDER_MIME) throw notFound(parentId);
+      const existing = deps.state().files.find((f) => f.mimeType === FOLDER_MIME && f.owner === deps.viewer() && f.name === name && !f.trashed && f.parents.includes(parentId));
+      if (existing) return existing.id;
+      const folder: DemoDriveFile = {
+        id: newDriveId(), name, mimeType: FOLDER_MIME, size: null, parents: [parentId], owner: deps.viewer(), appProperties: { hdKind: 'subfolder' },
         permissions: [ownerPermission()], trashed: false, createdTime: deps.now().toISOString(),
       };
       deps.mutate((s) => { s.files = [...s.files, folder]; });
@@ -131,7 +156,7 @@ export function createDemoDriveClient(deps: DemoDriveDeps): DriveClient {
         opts.onProgress?.(i / steps);
       }
       const created: DemoDriveFile = {
-        id: newDriveId(), name: opts.name || file.name, mimeType: file.type || 'application/octet-stream', size,
+        id: newDriveId(), name: opts.name || file.name, mimeType: opts.convertTo === 'sheet' ? SHEET_MIME : (file.type || 'application/octet-stream'), size,
         parents: [folder.id], owner: deps.viewer(), appProperties: { ...opts.appProperties },
         permissions: [ownerPermission()], trashed: false, createdTime: deps.now().toISOString(),
       };
@@ -150,6 +175,13 @@ export function createDemoDriveClient(deps: DemoDriveDeps): DriveClient {
       await begin();
       const f = mine(fileId);
       return f ? info(f) : null;
+    },
+
+    async deleteFile(fileId) {
+      await begin();
+      // Like live drive.file: a file I can't see (missing, trashed, the partner's) resolves.
+      if (!mine(fileId)) return;
+      deps.mutate((s) => { s.files = s.files.map((x) => (x.id === fileId ? { ...x, trashed: true } : x)); });
     },
   };
 }

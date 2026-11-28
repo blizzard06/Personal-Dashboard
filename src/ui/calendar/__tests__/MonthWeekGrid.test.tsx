@@ -27,3 +27,13 @@ describe('MonthWeekGrid (@mantine/schedule, read-only)', () => {
     expect(onOpen).toHaveBeenCalledWith(m);
   });
 });
+
+describe('weekStartTime', () => {
+  it('starts at 07:00 unless a timed item starts earlier; all-day items do not count', async () => {
+    const { weekStartTime } = await import('../MonthWeekGrid');
+    expect(weekStartTime([])).toBe('07:00:00');
+    expect(weekStartTime([{ start: '2026-11-28 00:00:00', end: '2026-11-29 00:00:00' }])).toBe('07:00:00');
+    expect(weekStartTime([{ start: '2026-11-28 05:30:00', end: '2026-11-28 06:30:00' }])).toBe('05:00:00');
+    expect(weekStartTime([{ start: '2026-11-28 00:15:00', end: '2026-11-28 01:00:00' }])).toBe('00:00:00');
+  });
+});

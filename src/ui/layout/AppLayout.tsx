@@ -1,11 +1,11 @@
 /**
  * App shell. OWNER: ui-calendar-builder.
- * Phone: header (page title + avatar), DemoPill + StatusSlot, page, bottom tabs (≥44px), floating "+".
+ * Phone: header (app name, DemoPill, avatar), StatusSlot, page (its own h1), bottom tabs (≥44px), floating "+".
  * Desktop ≥900px: left sidebar with the same items (+ the two-level category tree under To-dos),
  * no bottom tabs. A "Skip to content" link comes first for keyboard users.
  */
 import { AppShell, Group, NavLink, ScrollArea, Stack, Text, UnstyledButton } from '@mantine/core';
-import { NavLink as RouterNavLink, Outlet, useLocation, useSearchParams } from 'react-router-dom';
+import { Link, NavLink as RouterNavLink, Outlet, useLocation, useSearchParams } from 'react-router-dom';
 import { NAV_ITEMS } from './navItems';
 import { AvatarMenu } from './AvatarMenu';
 import { DemoPill } from './DemoPill';
@@ -40,12 +40,12 @@ function SidebarCategories() {
     <Stack gap={0} pl="md" component="ul" style={{ listStyle: 'none', margin: 0 }} aria-label="Categories">
       {tree.map(({ category, children }) => (
         <li key={category.id}>
-          <NavLink component={RouterNavLink} to={href(category.id)} label={label(category.name, category.emoji)} active={current === category.id} py={6} mih={36} />
+          <NavLink component={Link} to={href(category.id)} label={label(category.name, category.emoji)} active={current === category.id} py={6} mih={36} />
           {children.length > 0 ? (
             <Stack gap={0} pl="md" component="ul" style={{ listStyle: 'none', margin: 0 }}>
               {children.map((c) => (
                 <li key={c.id}>
-                  <NavLink component={RouterNavLink} to={href(c.id)} label={label(c.name, c.emoji)} active={current === c.id} py={4} mih={32} fz={13} />
+                  <NavLink component={Link} to={href(c.id)} label={label(c.name, c.emoji)} active={current === c.id} py={4} mih={32} fz={13} />
                 </li>
               ))}
             </Stack>
@@ -59,8 +59,6 @@ function SidebarCategories() {
 export function AppLayout() {
   const desktop = useIsDesktop();
   const { pathname } = useLocation();
-  const current = NAV_ITEMS.find((n) => isActive(pathname, n.to));
-  const pageTitle = current?.label ?? (pathname === '/setup' ? 'Setup & Health' : pathname === '/settings' ? 'Settings' : 'Duo');
   const showFab = !NO_FAB.some((p) => isActive(pathname, p));
 
   return (
@@ -72,9 +70,13 @@ export function AppLayout() {
     >
       <a href="#main-content" className="duo-skip-link">Skip to content</a>
       <AppShell.Header style={{ borderBottom: `1px solid ${v('border')}`, background: v('surface') }}>
-        <Group h="100%" px="md" justify="space-between" wrap="nowrap">
-          <Text fw={600} size="lg" component="span">{desktop ? 'Duo Dashboard' : pageTitle}</Text>
-          <AvatarMenu />
+        <Group h="100%" px="md" justify="space-between" wrap="nowrap" gap="sm">
+          {/* The page's own h1 names the page, so the header only carries the app name. */}
+          <Text fw={600} size="lg" component="span" style={{ flexShrink: 0 }}>{desktop ? 'Duo Dashboard' : 'Duo'}</Text>
+          <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
+            <DemoPill compact={!desktop} />
+            <AvatarMenu />
+          </Group>
         </Group>
       </AppShell.Header>
 
@@ -99,8 +101,7 @@ export function AppLayout() {
       </AppShell.Navbar>
 
       <AppShell.Main>
-        <Stack gap="sm" maw={960} mx="auto" pb={desktop ? 'xl' : 96} id="main-content" tabIndex={-1} style={{ outline: 'none' }}>
-          <DemoPill />
+        <Stack gap="sm" maw={960} mx="auto" pb={96 /* room to scroll the last row clear of the floating "+" */} id="main-content" tabIndex={-1} style={{ outline: 'none' }}>
           <StatusSlot />
           <Outlet />
         </Stack>

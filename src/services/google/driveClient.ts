@@ -9,10 +9,10 @@
  *   403 storageQuotaExceeded → GoogleApiError kind 'storageFull'; 401 mid-upload → kind 'auth';
  *   404/410 on the session → "upload session expired" (start again).
  * - getFile: fields id,name,webViewLink,size; 404 or trashed → null.
- * Extras beyond the DriveClient interface (see open issues): deleteFile (moves to Drive trash) and
- * upload option `convertTo: 'sheet'` (CSV → Google Sheet).
+ * - ensureSubfolder: finds (parent, name, appProperties hdKind='subfolder') or creates a subfolder.
+ * - deleteFile moves to Drive trash; upload option `convertTo: 'sheet'` converts CSV → Google Sheet.
  */
-import type { DriveClient, DriveFileInfo, DrivePermission } from '../backend';
+import type { DriveClient, DriveFileInfo, DrivePermission, DriveUploadOptions } from '../backend';
 import { httpDeps, type GoogleClientOptions, type XhrLike } from './calendarClient';
 import { GoogleApiError, classifyGoogleError, googleErrorFromBody, isOffline, offlineError } from './errors';
 import { abortError, backoffMs, canInvalidate, googleJson, googleRequest } from './http';
@@ -25,22 +25,14 @@ const FILE_FIELDS = 'id,name,webViewLink,size';
 /** How many interrupted transfers one upload survives before giving up. */
 export const MAX_UPLOAD_RESUMES = 5;
 
-export interface UploadOptions {
-  folderId: string;
-  name: string;
-  appProperties: Record<string, string>;
-  onProgress?: (fraction: number) => void;
-  signal?: AbortSignal;
-  /** 'sheet': ask Drive to convert the upload (e.g. text/csv) into a Google Sheet. */
-  convertTo?: 'sheet';
-}
+/** Upload options (shared interface). */
+export type UploadOptions = DriveUploadOptions;
 
-/** DriveClient plus the extras the documents/export features need (proposed interface additions). */
-export interface DriveClientWithExtras extends DriveClient {
-  upload(file: File, opts: UploadOptions): Promise<DriveFileInfo>;
-  /** Moves a file I own to the Drive trash (recoverable for 30 days). Missing file → resolves. */
-  deleteFile(fileId: string): Promise<void>;
-}
+/** Kept as an alias: the extras are now part of the DriveClient interface. */
+export type DriveClientWithExtras = DriveClient;
+
+/** appProperties.hdKind of an app-created subfolder (so ensureOwnFolder never returns it). */
+export const SUBFOLDER_KIND = 'subfolder';
 
 interface RawFile { id?: string; name?: string; webViewLink?: string; size?: string | number; trashed?: boolean }
 
@@ -226,6 +218,28 @@ export function createDriveClient(opts: GoogleClientOptions): DriveClientWithExt
       const created = await googleJson<RawFile>(deps, `${DRIVE_API}/files`, {
         set: 'drive', method: 'POST', query: { fields: 'id' },
         body: { name, mimeType: FOLDER_MIME, appProperties: { hdKind: 'folder' } },
+      });
+      if (!created.id) throw new GoogleApiError(200, 'Google Drive did not return the folder id.', 'missingId', 'other');
+      return created.id;
+    },
+
+    async ensureSubfolder(parentId, name) {
+      const q = [
+        `mimeType = ${driveQueryLiteral(FOLDER_MIME)}`,
+        'trashed = false',
+        "'me' in owners",
+        `${driveQueryLiteral(parentId)} in parents`,
+        `name = ${driveQueryLiteral(name)}`,
+        `appProperties has { key='hdKind' and value='${SUBFOLDER_KIND}' }`,
+      ].join(' and ');
+      const found = await googleJson<{ files?: RawFile[] }>(deps, `${DRIVE_API}/files`, {
+        set: 'drive', query: { q, fields: 'files(id,name)', spaces: 'drive', pageSize: 10, orderBy: 'createdTime' },
+      });
+      const existing = found.files?.find((f) => f.id);
+      if (existing?.id) return existing.id;
+      const created = await googleJson<RawFile>(deps, `${DRIVE_API}/files`, {
+        set: 'drive', method: 'POST', query: { fields: 'id' },
+        body: { name, mimeType: FOLDER_MIME, parents: [parentId], appProperties: { hdKind: SUBFOLDER_KIND } },
       });
       if (!created.id) throw new GoogleApiError(200, 'Google Drive did not return the folder id.', 'missingId', 'other');
       return created.id;

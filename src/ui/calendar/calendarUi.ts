@@ -277,7 +277,7 @@ export function toGridItems(events: MergedEvent[], tasks: Task[], zone: string):
 
 const PREF_KEY = 'duo-calendar-prefs-v1';
 export interface CalendarPrefs { view: CalendarView; layout: 'agenda' | 'week' | 'month' }
-const DEFAULT_PREFS: CalendarPrefs = { view: 'everything', layout: 'month' };
+const DEFAULT_PREFS: CalendarPrefs = { view: 'everything', layout: 'week' };
 
 export function readCalendarPrefs(): CalendarPrefs {
   try {

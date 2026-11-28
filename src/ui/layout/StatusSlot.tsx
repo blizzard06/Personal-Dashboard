@@ -34,21 +34,24 @@ export function StatusSlot() {
     if (a.type === 'connect-calendar') connectNow();
     else if (a.type === 'navigate') navigate(a.to);
     else if (!backend.tokens.hasToken('calendar')) connectNow();
-    else runNow();
+    else runNow({ manual: true });
   };
   const color = top.tone === 'danger' ? 'red' : 'yellow';
   const Icon = top.kind === 'reconnect-google' || top.kind === 'wrong-account' ? IconPlugConnectedX : IconAlertTriangle;
   const busy = pending === 'calendar' || (top.action.type === 'run-reconciler' && running);
 
   return (
-    <Alert variant="light" color={color} icon={<Icon size={18} aria-hidden="true" />} role={top.tone === 'danger' ? 'alert' : 'status'} p="sm">
-      <Group justify="space-between" gap="sm" wrap="wrap">
-        <Text size="sm" style={{ flex: '1 1 200px' }}>{top.message}</Text>
-        <Button size="sm" variant="light" color={color} onClick={onAction} mih={44} loading={busy}>
+    <Alert variant="light" color={color} role={top.tone === 'danger' ? 'alert' : 'status'} py={6} px="sm">
+      <Group justify="space-between" gap="xs" wrap="nowrap" align="center">
+        <Group gap="xs" wrap="nowrap" align="center" style={{ minWidth: 0, flex: 1 }}>
+          <Icon size={18} aria-hidden="true" style={{ flexShrink: 0 }} />
+          <Text size="sm" style={{ minWidth: 0 }}>{top.message}</Text>
+        </Group>
+        <Button size="sm" variant="subtle" color={color} onClick={onAction} mih={44} px="xs" loading={busy} style={{ flexShrink: 0 }}>
           {top.actionLabel}
         </Button>
       </Group>
-      {connectError ? <Text size="sm" mt={6} role="alert">{connectError}</Text> : null}
+      {connectError ? <Text size="sm" mt={4} role="alert">{connectError}</Text> : null}
     </Alert>
   );
 }

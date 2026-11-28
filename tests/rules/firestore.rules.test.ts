@@ -398,6 +398,18 @@ describe('tasks', () => {
     await assertFails(setDoc(doc(asha(), 'tasks/r2'), { ...renewal, id: 'r2', sourceDocId: 'd-missing' }));
     await assertFails(setDoc(doc(asha(), 'tasks/r3'), { ...renewal, id: 'r3', sourceDocId: 'd-asha' }));
   });
+
+  it("moves a renewal task to the new holder's list after the document's holder changes", async () => {
+    const renewal = task('r4', { list: 'A', assignees: ['A'], sourceDocId: 'd-asha', title: "Renew Asha's passport" });
+    await assertSucceeds(setDoc(doc(asha(), 'tasks/r4'), renewal));
+    // The document goes to Ben first, then the task follows it.
+    await assertSucceeds(updateDoc(doc(asha(), 'documents/d-asha'), { holder: 'B', updatedAt: NOW }));
+    await assertSucceeds(updateDoc(doc(asha(), 'tasks/r4'), { list: 'B', assignees: ['B'], updatedAt: NOW }));
+    // A list that does not match the document's holder is still refused.
+    await assertFails(updateDoc(doc(asha(), 'tasks/r4'), { list: 'ours', assignees: ['A', 'B'], updatedAt: NOW }));
+    // An ordinary to-do can't be turned into a renewal task to reach the partner's list.
+    await assertFails(updateDoc(doc(asha(), 'tasks/t-asha'), { list: 'B', assignees: ['B'], sourceDocId: 'd-asha', updatedAt: NOW }));
+  });
 });
 
 // ---------- documents ----------
@@ -409,6 +421,10 @@ describe('documents', () => {
     await assertFails(setDoc(doc(ben(), 'documents/n2'), document('n2', { createdBy: 'B', location: 'usb' as DocumentRecord['location'] })));
     await assertFails(setDoc(doc(ben(), 'documents/n2'), document('n2', { createdBy: 'B', isIdentity: false })));
     await assertFails(setDoc(doc(ben(), 'documents/n2'), document('n2', { createdBy: 'B', link: 'http://insecure.example.com' })));
+    await assertFails(setDoc(doc(ben(), 'documents/n2'), document('n2', { createdBy: 'B', link: 'javascript:alert(1)' })));
+    await assertSucceeds(setDoc(doc(ben(), 'documents/n3'), document('n3', {
+      createdBy: 'B', docType: 'warranty', isIdentity: false, link: 'http://old-intranet.example.com/warranty',
+    })));
     await assertFails(setDoc(doc(ben(), 'documents/n2'), { ...document('n2', { createdBy: 'B' }), documentNumber: '123456789' }));
   });
 

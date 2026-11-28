@@ -125,10 +125,12 @@ export function createFakeBackend(seed: FakeSeed = {}): Backend & { emit: () => 
 
   const drive: DriveClient = {
     ensureOwnFolder: async () => 'folder-1',
+    ensureSubfolder: async (_parentId, name) => `folder-1-${name}`,
     shareWithReader: async () => {},
     upload: async (file, o) => ({ id: crypto.randomUUID(), name: o.name || file.name, webViewLink: 'https://drive.google.com/file/d/x/view', size: file.size }),
     listPermissions: async () => [],
     getFile: async () => null,
+    deleteFile: async () => {},
   };
 
   return {

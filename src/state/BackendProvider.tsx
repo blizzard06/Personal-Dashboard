@@ -199,12 +199,12 @@ function ReconcilerProvider({ children }: { children: ReactNode }) {
   const readyRef = useRef(ready);
   readyRef.current = ready;
 
-  const runNow = useCallback(() => {
+  const runNow = useCallback((opts?: { manual?: boolean }) => {
     const d = dataRef.current;
     if (!reconciler || !d || !readyRef.current || !backend.tokens.hasToken('calendar')) return;
     setRunning(true);
     reconciler
-      .run(d.tasks.data)
+      .run(d.tasks.data, { manual: opts?.manual === true })
       .then((r) => setLastReport(r))
       .catch((e: unknown) => {
         if (!googleSignals.report(e, 'calendar')) console.warn('Reconciler run failed:', e);
@@ -218,7 +218,7 @@ function ReconcilerProvider({ children }: { children: ReactNode }) {
   const householdData = data?.household.data;
   useEffect(() => {
     if (!ready) return;
-    const t = window.setTimeout(runNow, RECONCILE_DEBOUNCE_MS);
+    const t = window.setTimeout(() => runNow(), RECONCILE_DEBOUNCE_MS);
     return () => window.clearTimeout(t);
   }, [ready, tasksData, profilesData, householdData, runNow]);
 

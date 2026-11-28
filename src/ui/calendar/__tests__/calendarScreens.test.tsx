@@ -11,10 +11,6 @@ import { EventSheet } from '../EventSheet';
 import { pendingDeletes } from '../pendingDeletes';
 import { calEvent, merged } from './fixtures';
 
-// jsdom has no document.fonts; Mantine's autosize Textarea listens to it.
-if (!('fonts' in document)) {
-  Object.defineProperty(document, 'fonts', { configurable: true, value: { addEventListener: () => {}, removeEventListener: () => {} } });
-}
 
 const zone = 'Europe/London';
 const today = todayISO(zone);

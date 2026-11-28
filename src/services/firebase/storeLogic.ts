@@ -326,7 +326,8 @@ export function taskWriteRefusal(
     return "A to-do's id, creator and creation time can't change.";
   }
   if (ownerOk(before, me) && ownerOk(after, me)) return null;
-  if (renewalOk(before, ctx.documents) && renewalOk(after, ctx.documents)) return null;
+  // Renewal task kept in line with its document (the document may already have its new holder).
+  if (before.sourceDocId != null && after.sourceDocId === before.sourceDocId && renewalOk(after, ctx.documents)) return null;
   if (!ownerOk(before, me) && after.list === before.list) {
     const changed = changedKeys(before, after);
     const onlyAllowed = changed.every((k) => PARTNER_TASK_KEYS.has(k));

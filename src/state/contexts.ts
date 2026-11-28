@@ -26,8 +26,11 @@ export interface SessionState { session: Session | null; ready: boolean }
 export interface ReconcilerState {
   lastReport: ReconcileReport | null;
   running: boolean;
-  /** Runs now (no debounce) if a calendar token is available. */
-  runNow: () => void;
+  /**
+   * Runs now (no debounce) if a calendar token is available. Pass `{ manual: true }` from an explicit
+   * user action ("Fix alerts", "tap to fix"): it clears the loop breakers and lifts a paused clean-up.
+   */
+  runNow: (opts?: { manual?: boolean }) => void;
 }
 
 export const BackendContext = createContext<Backend | null>(null);

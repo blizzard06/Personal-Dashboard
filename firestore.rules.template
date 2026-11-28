@@ -217,7 +217,10 @@ service cloud.firestore {
       allow update: if fullMember() && validTask(request.resource.data, tid)
         && unchanged(['id', 'createdBy', 'createdAt'])
         && ((ownerOk(resource.data) && ownerOk(request.resource.data))
-          || (renewalOk(resource.data) && renewalOk(request.resource.data))
+          // Renewal task kept in line with its document. The document may already carry its new
+          // holder in this write sequence, so only the AFTER state must match it.
+          || (resource.data.sourceDocId != null && request.resource.data.sourceDocId == resource.data.sourceDocId
+            && renewalOk(request.resource.data))
           || partnerTickOk());
       allow delete: if false;
     }
@@ -233,7 +236,8 @@ service cloud.firestore {
         && d.holder in ['A', 'B', 'both']
         && isIdOrNull(d.categoryId)
         && d.location in ['vault', 'drive', 'offline']
-        && isHttpsOrNull(d.link)
+        // Same policy as validateVaultLink: https, or plain http (warned) for non-identity documents.
+        && (isHttpsOrNull(d.link) || (!d.isIdentity && isStr(d.link, 2048) && d.link.matches('http://.+')))
         && isStrOrNull(d.driveFileId, 256) && isRoleOrNull(d.driveOwner)
         && isDateOrNull(d.expiryDate)
         && (d.renewalLeadDays == null || isIntIn(d.renewalLeadDays, 0, 3650))

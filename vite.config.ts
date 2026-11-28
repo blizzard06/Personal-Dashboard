@@ -45,5 +45,18 @@ export default defineConfig({
   ],
   server: { port: 5173, strictPort: true },
   preview: { port: 4173 },
-  build: { target: 'es2022', sourcemap: false },
+  build: {
+    target: 'es2022',
+    sourcemap: false,
+    // react-dom + @mantine/core alone are ~450 kB minified; the main chunk is ~650 kB (195 kB gzip).
+    chunkSizeWarningLimit: 800,
+    rolldownOptions: {
+      onwarn(warning, defaultHandler) {
+        // @mantine/schedule's bundled rrule interop (read-only grid; the app never expands
+        // recurrences itself, Google does with singleEvents=true). Harmless, so keep the log clean.
+        if (warning.code === 'IMPORT_IS_UNDEFINED' && String(warning.id ?? warning.message).includes('@mantine/schedule')) return;
+        defaultHandler(warning);
+      },
+    },
+  },
 });

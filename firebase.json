@@ -41,6 +41,10 @@
           {
             "key": "Cross-Origin-Opener-Policy",
             "value": "same-origin-allow-popups"
+          },
+          {
+            "key": "X-Frame-Options",
+            "value": "SAMEORIGIN"
           }
         ]
       },
@@ -55,6 +59,15 @@
       },
       {
         "source": "/",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-store"
+          }
+        ]
+      },
+      {
+        "source": "**/!(*.*)",
         "headers": [
           {
             "key": "Cache-Control",
@@ -119,6 +132,7 @@
   },
   "emulators": {
     "firestore": {
+      "host": "127.0.0.1",
       "port": 8080
     },
     "ui": {
