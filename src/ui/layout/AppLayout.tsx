@@ -1,10 +1,11 @@
 /**
- * App shell. OWNER (build step): ui-calendar-builder.
- * Phone: header (title + avatar), DemoPill + StatusSlot, page, bottom tabs (≥44px), floating "+".
- * Desktop ≥900px: left sidebar with the same items (+ category tree under To-dos), no bottom tabs.
+ * App shell. OWNER: ui-calendar-builder.
+ * Phone: header (page title + avatar), DemoPill + StatusSlot, page, bottom tabs (≥44px), floating "+".
+ * Desktop ≥900px: left sidebar with the same items (+ the two-level category tree under To-dos),
+ * no bottom tabs. A "Skip to content" link comes first for keyboard users.
  */
-import { AppShell, Group, NavLink, Stack, Text, UnstyledButton } from '@mantine/core';
-import { NavLink as RouterNavLink, Outlet, useLocation } from 'react-router-dom';
+import { AppShell, Group, NavLink, ScrollArea, Stack, Text, UnstyledButton } from '@mantine/core';
+import { NavLink as RouterNavLink, Outlet, useLocation, useSearchParams } from 'react-router-dom';
 import { NAV_ITEMS } from './navItems';
 import { AvatarMenu } from './AvatarMenu';
 import { DemoPill } from './DemoPill';
@@ -14,21 +15,42 @@ import { EditorHost } from './EditorHost';
 import { useIsDesktop } from '../components/ResponsiveSheet';
 import { useCategories } from '../../state/useCategories';
 import { v } from '../theme';
+import './layout.css';
 
 const TAB_BAR_HEIGHT = 64;
+/** Routes where "+" would only get in the way. */
+const NO_FAB = ['/setup', '/settings'];
 
 function isActive(pathname: string, to: string): boolean {
   return to === '/' ? pathname === '/' : pathname === to || pathname.startsWith(`${to}/`);
 }
 
+function label(name: string, emoji: string | null): string {
+  return `${emoji ? `${emoji} ` : ''}${name}`;
+}
+
 function SidebarCategories() {
-  const { categories } = useCategories();
-  const top = categories.filter((c) => c.parentId == null && c.archivedAt == null).sort((a, b) => a.sortOrder - b.sortOrder);
-  if (top.length === 0) return null;
+  const { tree } = useCategories();
+  const [params] = useSearchParams();
+  const { pathname } = useLocation();
+  const current = pathname === '/todos' ? params.get('category') : null;
+  if (tree.length === 0) return null;
+  const href = (id: string) => `/todos?category=${encodeURIComponent(id)}`;
   return (
-    <Stack gap={0} pl="lg">
-      {top.map((c) => (
-        <NavLink key={c.id} component={RouterNavLink} to={`/todos?category=${encodeURIComponent(c.id)}`} label={`${c.emoji ? `${c.emoji} ` : ''}${c.name}`} py={6} />
+    <Stack gap={0} pl="md" component="ul" style={{ listStyle: 'none', margin: 0 }} aria-label="Categories">
+      {tree.map(({ category, children }) => (
+        <li key={category.id}>
+          <NavLink component={RouterNavLink} to={href(category.id)} label={label(category.name, category.emoji)} active={current === category.id} py={6} mih={36} />
+          {children.length > 0 ? (
+            <Stack gap={0} pl="md" component="ul" style={{ listStyle: 'none', margin: 0 }}>
+              {children.map((c) => (
+                <li key={c.id}>
+                  <NavLink component={RouterNavLink} to={href(c.id)} label={label(c.name, c.emoji)} active={current === c.id} py={4} mih={32} fz={13} />
+                </li>
+              ))}
+            </Stack>
+          ) : null}
+        </li>
       ))}
     </Stack>
   );
@@ -38,6 +60,9 @@ export function AppLayout() {
   const desktop = useIsDesktop();
   const { pathname } = useLocation();
   const current = NAV_ITEMS.find((n) => isActive(pathname, n.to));
+  const pageTitle = current?.label ?? (pathname === '/setup' ? 'Setup & Health' : pathname === '/settings' ? 'Settings' : 'Duo');
+  const showFab = !NO_FAB.some((p) => isActive(pathname, p));
+
   return (
     <AppShell
       header={{ height: 56 }}
@@ -45,32 +70,36 @@ export function AppLayout() {
       footer={{ height: TAB_BAR_HEIGHT, collapsed: desktop }}
       padding="md"
     >
+      <a href="#main-content" className="duo-skip-link">Skip to content</a>
       <AppShell.Header style={{ borderBottom: `1px solid ${v('border')}`, background: v('surface') }}>
         <Group h="100%" px="md" justify="space-between" wrap="nowrap">
-          <Text fw={600} size="lg">{desktop ? 'Duo' : current?.label ?? 'Duo'}</Text>
+          <Text fw={600} size="lg" component="span">{desktop ? 'Duo Dashboard' : pageTitle}</Text>
           <AvatarMenu />
         </Group>
       </AppShell.Header>
 
-      <AppShell.Navbar p="sm" style={{ background: v('surface-muted'), borderRight: `1px solid ${v('border')}` }} aria-label="Main">
-        {NAV_ITEMS.map((item) => (
-          <div key={item.to}>
-            <NavLink
-              component={RouterNavLink}
-              to={item.to}
-              end={item.to === '/'}
-              label={item.label}
-              leftSection={<item.icon size={20} stroke={1.6} />}
-              active={isActive(pathname, item.to)}
-              mih={44}
-            />
-            {item.to === '/todos' ? <SidebarCategories /> : null}
-          </div>
-        ))}
+      <AppShell.Navbar p="sm" style={{ background: v('surface-muted'), borderRight: `1px solid ${v('border')}` }} component="nav" aria-label="Main">
+        <ScrollArea type="auto" style={{ flex: 1 }}>
+          {NAV_ITEMS.map((item) => (
+            <div key={item.to}>
+              <NavLink
+                component={RouterNavLink}
+                to={item.to}
+                end={item.to === '/'}
+                label={item.label}
+                leftSection={<item.icon size={20} stroke={1.6} />}
+                active={isActive(pathname, item.to)}
+                mih={44}
+                fw={500}
+              />
+              {item.to === '/todos' ? <SidebarCategories /> : null}
+            </div>
+          ))}
+        </ScrollArea>
       </AppShell.Navbar>
 
       <AppShell.Main>
-        <Stack gap="sm" maw={960} mx="auto" pb={desktop ? 'xl' : 96}>
+        <Stack gap="sm" maw={960} mx="auto" pb={desktop ? 'xl' : 96} id="main-content" tabIndex={-1} style={{ outline: 'none' }}>
           <DemoPill />
           <StatusSlot />
           <Outlet />
@@ -91,12 +120,14 @@ export function AppLayout() {
                   key={item.to}
                   component={RouterNavLink}
                   to={item.to}
+                  end={item.to === '/'}
                   aria-current={active ? 'page' : undefined}
                   mih={44}
                   h="100%"
-                  style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2, color: active ? v('accent') : v('text-muted') }}
+                  className="duo-tab"
+                  data-active={active || undefined}
                 >
-                  <item.icon size={22} stroke={1.6} />
+                  <item.icon size={22} stroke={active ? 2 : 1.6} />
                   <Text size="xs" fw={active ? 600 : 400} c="inherit">{item.label}</Text>
                 </UnstyledButton>
               );
@@ -105,7 +136,7 @@ export function AppLayout() {
         </AppShell.Footer>
       ) : null}
 
-      <Fab bottomOffset={desktop ? '24px' : `calc(${TAB_BAR_HEIGHT + 16}px + env(safe-area-inset-bottom))`} />
+      {showFab ? <Fab bottomOffset={desktop ? '24px' : `calc(${TAB_BAR_HEIGHT + 16}px + env(safe-area-inset-bottom))`} /> : null}
       <EditorHost />
     </AppShell>
   );

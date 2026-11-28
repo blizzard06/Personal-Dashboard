@@ -1,0 +1,14 @@
+/* App shell (ui-calendar-builder). Plain CSS, tokens only. */
+.duo-skip-link {
+  position: absolute; left: 8px; top: -48px; z-index: 1000;
+  padding: 8px 12px; border-radius: 8px;
+  background: var(--duo-surface); color: var(--duo-text); border: 1px solid var(--duo-border);
+}
+.duo-skip-link:focus { top: 8px; }
+
+.duo-tab {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  color: var(--duo-text-muted);
+}
+.duo-tab[data-active] { color: var(--duo-accent); }
+.duo-tab:active { background: var(--duo-surface-muted); }
