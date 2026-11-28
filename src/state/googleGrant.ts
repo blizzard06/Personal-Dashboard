@@ -5,6 +5,8 @@
  * After the grant: calls whoAmI(token) on the JUST-GRANTED token (still unverified in the broker,
  * so nothing can use it yet) and compares with the session email (and the bound googleSub); only
  * then confirm()s it, checks that token's own scopes, and binds googleSub on first connect.
+ * Fails closed when there is no session email, or when the Firebase session at the end is not
+ * the one the tap happened in (sign-out / another account while the popup was open).
  */
 import type { Backend, GoogleScopeSet } from '../services/backend';
 import type { UserProfile } from '../domain/types';
@@ -30,6 +32,8 @@ export interface GrantOptions {
 export function requestGrant(backend: Backend, ctx: GrantContext, set: GoogleScopeSet, opts: GrantOptions = {}): Promise<ConnectResult> {
   // MUST be the first statement: GIS needs the popup opened inside the user gesture.
   const tokenPromise = backend.tokens.getToken(set, opts.alsoFor?.length ? { interactive: true, alsoFor: opts.alsoFor } : { interactive: true });
+  // The Firebase session the tap happened in: the token may only go live in that same session.
+  const tapSession = backend.auth.current();
   return (async (): Promise<ConnectResult> => {
     let token: string;
     try {
@@ -49,7 +53,14 @@ export function requestGrant(backend: Backend, ctx: GrantContext, set: GoogleSco
       return { ok: false, error: { kind: 'failed', message: userMessageFor(e) } };
     }
     const expected = ctx.sessionEmail?.toLowerCase() ?? null;
-    const wrongEmail = expected != null && who.email.toLowerCase() !== expected;
+    // Fail closed: no session to compare with, or the session changed (sign-out, another account
+    // signed in from another tab) while the popup was open.
+    const nowSession = backend.auth.current();
+    if (expected == null || !tapSession || !nowSession || nowSession.uid !== tapSession.uid || nowSession.email.toLowerCase() !== expected) {
+      try { await backend.tokens.reject(token, { revoke: true }); } catch { /* ignore */ }
+      return { ok: false, error: { kind: 'failed', message: 'You were signed out or switched accounts while Google was open. Sign in and try again.' } };
+    }
+    const wrongEmail = who.email.toLowerCase() !== expected;
     const wrongSub = ctx.myProfile?.googleSub != null && who.sub != null && ctx.myProfile.googleSub !== who.sub;
     if (wrongEmail || wrongSub) {
       try { await backend.tokens.reject(token, { revoke: true }); } catch { /* ignore */ }

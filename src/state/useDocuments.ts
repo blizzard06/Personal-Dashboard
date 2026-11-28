@@ -30,7 +30,7 @@ export function useDocuments(): UseDocuments {
   const sync = useCallback(
     async (doc: DocumentRecord) => {
       const existing: Task | null = doc.renewalTaskId ? data.tasks.data.find((t) => t.id === doc.renewalTaskId) ?? null : null;
-      const plan = renewalSync(doc, existing, data.household.data ?? DEFAULT_HOUSEHOLD, data.profiles.data, data.categories.data);
+      const plan = renewalSync(doc, existing, data.household.data ?? DEFAULT_HOUSEHOLD, data.profiles.data, data.categories.data, backend.auth.current()?.role ?? undefined);
       switch (plan.kind) {
         case 'none':
           return;
@@ -48,7 +48,7 @@ export function useDocuments(): UseDocuments {
           return;
       }
     },
-    [data.tasks.data, data.household.data, data.profiles.data, data.categories.data, store],
+    [data.tasks.data, data.household.data, data.profiles.data, data.categories.data, store, backend],
   );
 
   const create = useCallback(

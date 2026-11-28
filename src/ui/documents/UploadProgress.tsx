@@ -31,8 +31,8 @@ export function UploadProgress({ state, onAbort, onRetry, onGiveUp }: UploadProg
         <Stack gap="xs">
           <Text size="sm">{issue.message}</Text>
           <Group gap="xs">
-            {onRetry ? <Button size="xs" mih={36} variant="light" onClick={onRetry}>{retryLabel}</Button> : null}
-            {onGiveUp ? <Button size="xs" mih={36} variant="subtle" color="gray" onClick={onGiveUp}>Cancel and remove</Button> : null}
+            {onRetry ? <Button size="xs" mih={44} variant="light" onClick={onRetry}>{retryLabel}</Button> : null}
+            {onGiveUp ? <Button size="xs" mih={44} variant="subtle" color="gray" onClick={onGiveUp}>Cancel and remove</Button> : null}
           </Group>
         </Stack>
       </Alert>
@@ -57,7 +57,7 @@ export function UploadProgress({ state, onAbort, onRetry, onGiveUp }: UploadProg
       />
       {uploading ? (
         <Group justify="flex-end">
-          <Button size="xs" mih={36} variant="subtle" color="gray" onClick={onAbort}>Cancel upload</Button>
+          <Button size="xs" mih={44} variant="subtle" color="gray" onClick={onAbort}>Cancel upload</Button>
         </Group>
       ) : null}
     </Stack>

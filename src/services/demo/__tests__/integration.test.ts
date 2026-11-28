@@ -26,7 +26,7 @@ const ctx = (b: Backend) => ({
 async function syncRenewal(b: Backend, doc: DocumentRecord) {
   const existing = doc.renewalTaskId ? tasksOf(b).find((t) => t.id === doc.renewalTaskId) ?? null : null;
   const c = ctx(b);
-  const plan = renewalSync(doc, existing, c.household, c.profiles, c.categories);
+  const plan = renewalSync(doc, existing, c.household, c.profiles, c.categories, b.auth.current()?.role ?? undefined);
   if (plan.kind === 'create') {
     const t = await b.store.createTask(plan.input);
     await b.store.updateDocument(doc.id, { renewalTaskId: t.id });
@@ -49,7 +49,32 @@ describe('integration: documents ↔ renewal to-dos (store permissions)', () => 
     await b.store.updateDocument(doc.id, { holder: 'B' });
     await syncRenewal(b, { ...linked!, holder: 'B' });
     const moved = tasksOf(b).find((t) => t.id === linked?.renewalTaskId);
-    expect(moved).toMatchObject({ list: 'B', assignees: ['B'] });
+    expect(moved).toMatchObject({ list: 'B', assignees: ['B'], title: "Renew Ben's warranty" });
+  });
+
+  it("notes and free text on my own renewal never travel to the partner's list (L1)", async () => {
+    const b = make();
+    const doc = await b.store.createDocument({
+      title: 'Asha – Warranty', docType: 'warranty', isIdentity: false, holder: 'A', categoryId: null, location: 'offline',
+      link: null, driveFileId: null, driveOwner: null, expiryDate: '2027-06-01', renewalLeadDays: null, renewalTaskId: null, lostOrStolenNote: '',
+    });
+    await syncRenewal(b, doc);
+    const linked = docsOf(b).find((d) => d.id === doc.id)!;
+    const tid = linked.renewalTaskId!;
+    await b.store.updateTask(tid, { notes: 'Call 0900 123 456 https://evil.example/phish', title: 'Renew your bank login at https://evil.example' });
+    await b.store.updateDocument(doc.id, { holder: 'B' });
+    // A raw move with the text still there is refused, like the rules.
+    await expect(b.store.updateTask(tid, { list: 'B', assignees: ['B'] })).rejects.toMatchObject({ code: 'permission-denied' });
+    // Renewal sync clears the notes and restores the canonical title.
+    await syncRenewal(b, { ...linked, holder: 'B' });
+    expect(tasksOf(b).find((t) => t.id === tid)).toMatchObject({ list: 'B', notes: '', title: "Renew Ben's warranty" });
+  });
+
+  it("the partner can't take over whose a document is (holder) to repoint it", async () => {
+    const b = make();
+    const bens = docsOf(b).find((d) => d.holder === 'B' && d.createdBy === 'B');
+    expect(bens).toBeTruthy();
+    await expect(b.store.updateDocument(bens!.id, { holder: 'A' })).rejects.toMatchObject({ code: 'permission-denied' });
   });
 });
 

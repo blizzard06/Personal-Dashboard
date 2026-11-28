@@ -209,31 +209,64 @@ service cloud.firestore {
         || d.completedBy == myRole();
     }
     // A document's renewal task lives on the HOLDER's list (Ours for 'both'), so either person may
-    // keep it in line with the document. Narrowed to what renewal sync writes: a canonical
-    // "Renew <name>'s <type>" title (never numbers), no notes, and the document must exist and
-    // be the one that holds this task.
+    // keep it in line with the document. Narrowed to exactly what renewal sync writes: the
+    // canonical title computed from the document (never free text), no notes, and the document
+    // must exist, be live and hold this task (renewalTaskId).
     function holderListOk(doc, d) { return doc.holder == (d.list == 'ours' ? 'both' : d.list); }
-    function renewalTitleOk(d) { return d.title.matches("Renew [^0-9]{1,120}"); }
+    function docNoun(t) {
+      return {'passport': 'passport', 'nationalId': 'national ID', 'drivingLicence': 'driving licence',
+        'insurance': 'insurance', 'lease': 'lease', 'warranty': 'warranty', 'medical': 'medical document',
+        'vehicle': 'vehicle documents', 'tax': 'tax document', 'other': 'document'}[t];
+    }
+    // The holder's first name as the holder wrote it in their own profile (only they can write it).
+    function firstName(role) {
+      return get(userPath(allowedUids()[role == 'A' ? 0 : 1])).data.displayName.trim().split(' ')[0];
+    }
+    // "Renew our lease" ('both'); "Renew Ben's driving licence" or "Renew your driving licence"
+    // (used when the holder has no usable first name yet). Same as domain renewalTaskTitle.
+    function renewalTitleOk(d, doc) {
+      let noun = docNoun(doc.docType);
+      return doc.holder == 'both'
+        ? d.title == 'Renew our ' + noun
+        : (d.title == 'Renew your ' + noun || d.title == 'Renew ' + firstName(doc.holder) + "'s " + noun);
+    }
+    function renewalShapeOk(d, tid) {
+      let doc = getAfter(documentPath(d.sourceDocId)).data;
+      return d.notes == '' && doc.deletedAt == null && doc.renewalTaskId == tid
+        && holderListOk(doc, d) && renewalTitleOk(d, doc);
+    }
     // Create on the partner's list: the document existed BEFORE this write and is linked to this
     // task in the same batch (renewalTaskId == tid).
     function renewalCreateOk(d, tid) {
-      return d.sourceDocId != null && d.notes == '' && d.status == 'open' && renewalTitleOk(d)
-        && exists(documentPath(d.sourceDocId))
-        && holderListOk(getAfter(documentPath(d.sourceDocId)).data, d)
-        && getAfter(documentPath(d.sourceDocId)).data.deletedAt == null
-        && getAfter(documentPath(d.sourceDocId)).data.renewalTaskId == tid;
+      return d.sourceDocId != null && d.status == 'open'
+        && exists(documentPath(d.sourceDocId)) && renewalShapeOk(d, tid);
+    }
+    // Any create that claims a source document must be linked from it in the same batch.
+    function sourceLinkOk(d, tid) {
+      return d.sourceDocId == null
+        || (existsAfter(documentPath(d.sourceDocId))
+          && getAfter(documentPath(d.sourceDocId)).data.renewalTaskId == tid);
     }
     function renewalKeys() {
-      return ['title', 'list', 'assignees', 'dueDate', 'dueTime', 'timeZone', 'categoryId', 'status', 'completedAt',
-        'completedBy', 'alerts', 'updatedAt', 'deletedAt'];
+      return ['title', 'notes', 'list', 'assignees', 'dueDate', 'dueTime', 'timeZone', 'categoryId', 'status',
+        'completedAt', 'completedBy', 'alerts', 'updatedAt'];
     }
-    // Update by someone who doesn't own the list: only the renewal-sync fields, title stays canonical.
-    function renewalUpdateOk() {
+    // Update by someone who doesn't own the list (before or after): only the renewal-sync fields,
+    // and the result must be the canonical renewal task of a live document that holds it. A
+    // missing category may be filled in, never changed. Soft-delete (only deletedAt) is allowed
+    // once the document no longer wants a renewal (expiry removed or document removed).
+    function renewalUpdateOk(tid) {
       let d = request.resource.data;
+      let changed = d.diff(resource.data).affectedKeys();
       return resource.data.sourceDocId != null
-        && d.diff(resource.data).affectedKeys().hasOnly(renewalKeys())
-        && renewalTitleOk(d)
-        && holderListOk(getAfter(documentPath(resource.data.sourceDocId)).data, d);
+        && ((resource.data.deletedAt == null && d.deletedAt == null
+            && changed.hasOnly(renewalKeys())
+            && (!changed.hasAny(['categoryId']) || resource.data.categoryId == null)
+            && renewalShapeOk(d, tid))
+          || (resource.data.deletedAt == null && d.deletedAt != null
+            && changed.hasOnly(['deletedAt', 'updatedAt'])
+            && (getAfter(documentPath(resource.data.sourceDocId)).data.expiryDate == null
+              || getAfter(documentPath(resource.data.sourceDocId)).data.deletedAt != null)));
     }
     // The partner's personal list: only tick done/undone, alert bookkeeping (either person's
     // reconciler keeps both alert events), and re-homing when the task's category is being deleted.
@@ -249,6 +282,7 @@ service cloud.firestore {
       allow create: if fullMember() && validTask(request.resource.data, tid)
         && request.resource.data.createdBy == myRole() && request.resource.data.deletedAt == null
         && completionOk(request.resource.data, null)
+        && sourceLinkOk(request.resource.data, tid)
         && (ownerOk(request.resource.data) || renewalCreateOk(request.resource.data, tid));
       // sourceDocId is immutable: an ordinary task can't be turned into a "renewal" task.
       allow update: if fullMember() && validTask(request.resource.data, tid)
@@ -258,7 +292,7 @@ service cloud.firestore {
           || partnerTickOk()
           // Renewal task kept in line with its document. The document may already carry its new
           // holder in this write sequence, so only the AFTER state must match it.
-          || renewalUpdateOk());
+          || renewalUpdateOk(tid));
       allow delete: if false;
     }
 
@@ -287,10 +321,13 @@ service cloud.firestore {
         && request.resource.data.createdBy == myRole() && request.resource.data.deletedAt == null;
       // Where it points (link / Drive file) and what kind of document it is may only be changed by
       // the person who added it, its holder or the Drive file's owner: the partner can't repoint
-      // "Open in Drive" or downgrade a passport to 'other' to allow an http link.
+      // "Open in Drive" or downgrade a passport to 'other' to allow an http link. Whose it is
+      // (holder) may only be changed by the person who added it or its current holder, so the
+      // partner can't make themselves holder to get round the pointer limit.
       allow update: if fullMember() && validDocument(request.resource.data, did)
         && unchanged(['id', 'createdBy', 'createdAt'])
         && (unchanged(['deletedAt']) || resource.data.createdBy == myRole())
+        && (unchanged(['holder']) || resource.data.createdBy == myRole() || resource.data.holder == myRole())
         && (unchanged(['link', 'driveFileId', 'driveOwner', 'docType', 'isIdentity', 'location'])
           || resource.data.createdBy == myRole() || resource.data.holder == myRole() || resource.data.driveOwner == myRole());
       allow delete: if false;

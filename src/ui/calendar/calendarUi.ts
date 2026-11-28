@@ -2,7 +2,7 @@
  * Pure helpers for the calendar UI (ui-calendar-builder). No React, no I/O.
  * - Labels (time, calendar name), owner badges, task chips per view.
  * - Event form <-> Google event body (create / patch). Explicit timeZone, reminders.useDefault.
- * - Agenda day items (events + task chips) and the week / month grid's dates and labels.
+ * - Agenda day items (events + task chips, in one time order) and the week / month grid's dates and labels.
  */
 import type { CalEvent, HHmm, ISODate, MergedEvent, Role, Task } from '../../domain/types';
 import type { GoogleEventBody } from '../../services/backend';
@@ -21,22 +21,37 @@ function wallClock(dt: string, zone: string): { date: ISODate; time: HHmm } {
 
 /** "All day", "09:00–10:00", or "22:00 – Sun 29 Nov 01:00" when a timed event ends on another day. */
 export function eventTimeLabel(event: Pick<CalEvent, 'allDay' | 'start' | 'end'>, zone: string): string {
+  const p = eventTimeParts(event, zone);
+  if (event.allDay) return p.range ? `All day · ${p.range}` : 'All day';
+  if (!event.start.dateTime) return '';
+  if (!event.end.dateTime) return p.time;
+  const s = wallClock(event.start.dateTime, zone);
+  const e = wallClock(event.end.dateTime, zone);
+  if (e.date !== s.date) return `${s.time} – ${dayjs.utc(e.date).format('ddd D MMM')} ${e.time}`;
+  return `${s.time}–${e.time}`;
+}
+
+/**
+ * The same, split for a narrow time column: `time` is short ("All day", "09:00–10:00", "22:00")
+ * and `range` goes on the title's meta line ("7–9 Dec", "Until Sun 29 Nov 01:00"), or null.
+ */
+export function eventTimeParts(event: Pick<CalEvent, 'allDay' | 'start' | 'end'>, zone: string): { time: string; range: string | null } {
   if (event.allDay) {
     const s = event.start.date;
     const e = event.end.date;
     if (s && e && daysBetween(s, e) > 1) {
       const a = dayjs.utc(s);
       const b = dayjs.utc(addDays(e, -1));
-      return `All day · ${a.month() === b.month() ? a.format('D') : a.format('D MMM')}–${b.format('D MMM')}`;
+      return { time: 'All day', range: `${a.month() === b.month() ? a.format('D') : a.format('D MMM')}–${b.format('D MMM')}` };
     }
-    return 'All day';
+    return { time: 'All day', range: null };
   }
-  if (!event.start.dateTime) return '';
+  if (!event.start.dateTime) return { time: '', range: null };
   const s = wallClock(event.start.dateTime, zone);
-  if (!event.end.dateTime) return s.time;
+  if (!event.end.dateTime) return { time: s.time, range: null };
   const e = wallClock(event.end.dateTime, zone);
-  if (e.date !== s.date) return `${s.time} – ${dayjs.utc(e.date).format('ddd D MMM')} ${e.time}`;
-  return `${s.time}–${e.time}`;
+  if (e.date !== s.date) return { time: s.time, range: `Until ${dayjs.utc(e.date).format('ddd D MMM')} ${e.time}` };
+  return { time: `${s.time}–${e.time}`, range: null };
 }
 
 /** Calendar name in glossary terms: "Ours" or "<Name>'s calendar". */
@@ -78,43 +93,82 @@ export function tasksForView(tasks: Task[], view: CalendarView): Task[] {
   });
 }
 
-/** `continued`: a multi-day event already shown in full on an earlier visible day. */
-export type AgendaItem = { kind: 'event'; key: string; merged: MergedEvent; continued?: boolean } | { kind: 'task'; key: string; task: Task };
+/**
+ * `continued`: a multi-day event already shown in full on an earlier visible day.
+ * `startsEarlier`: the event began before this day (a later day of a multi-day / overnight event);
+ * `until`: a timed event that ends on this day, its end time ("→ 17:00").
+ */
+export type AgendaItem =
+  | { kind: 'event'; key: string; merged: MergedEvent; continued?: boolean; startsEarlier?: boolean; until?: HHmm }
+  | { kind: 'task'; key: string; task: Task };
 export interface AgendaDay { date: ISODate; items: AgendaItem[] }
 
+/** For a timed event on `date`: did it begin on an earlier day, and does it end on this one (end time)? */
+export function eventDayInfo(event: Pick<CalEvent, 'allDay' | 'start' | 'end'>, date: ISODate, zone: string): { startsEarlier: boolean; until?: HHmm } {
+  if (event.allDay) return { startsEarlier: false };
+  const z = safeTimeZone(zone);
+  const startDate = eventStartDate(event.start, z);
+  const startsEarlier = startDate !== '' && startDate < date;
+  const end = event.end.dateTime ? wallClock(event.end.dateTime, z) : null;
+  return startsEarlier && end && end.date === date ? { startsEarlier, until: end.time } : { startsEarlier };
+}
+
+/** The short time to show for an event on one of its days: "09:00", "→ 17:00", or null (all day / continues all day). */
+export function eventTimeOnDay(item: Extract<AgendaItem, { kind: 'event' }>, zone: string): string | null {
+  const e = item.merged.event;
+  if (e.allDay) return null;
+  if (item.startsEarlier) return item.until ? `→ ${item.until}` : null;
+  return e.start.dateTime ? wallClock(e.start.dateTime, zone).time : null;
+}
+
 /**
- * Days (ascending) with their events (all-day first, then by start) followed by task chips (timed
- * by due time, then undated-time). Only days with something on them, within [from, to] inclusive.
+ * Days (ascending) with their events and task chips in one order: all-day events, then to-dos
+ * without a time, then timed events and timed to-dos together by time of day (in the viewer's
+ * zone; an event that began on an earlier day counts from 00:00). Only days with something on
+ * them, within [from, to] inclusive; an event that started before `from` still shows.
  */
 export function agendaDays(events: MergedEvent[], tasks: Task[], zone: string, range: { from: ISODate; to: ISODate }): AgendaDay[] {
-  const byDate = new Map<ISODate, AgendaItem[]>();
-  const push = (date: ISODate, item: AgendaItem) => {
+  const z = safeTimeZone(zone);
+  type Sorted = { item: AgendaItem; rank: number; time: string; title: string };
+  const byDate = new Map<ISODate, Sorted[]>();
+  const push = (date: ISODate, s: Sorted) => {
     if (date < range.from || date > range.to) return;
     const l = byDate.get(date);
-    if (l) l.push(item);
-    else byDate.set(date, [item]);
+    if (l) l.push(s);
+    else byDate.set(date, [s]);
   };
   const shown = new Set<string>();
-  for (const day of groupByDay(events, zone)) {
+  for (const day of groupByDay(events, z)) {
     if (day.date < range.from || day.date > range.to) continue;
     for (const m of day.events) {
       const continued = shown.has(m.key);
       shown.add(m.key);
-      push(day.date, { kind: 'event', key: `e:${m.key}`, merged: m, ...(continued ? { continued: true } : {}) });
+      const e = m.event;
+      const { startsEarlier, until } = eventDayInfo(e, day.date, z);
+      const item: AgendaItem = {
+        kind: 'event', key: `e:${m.key}`, merged: m,
+        ...(continued ? { continued: true } : {}), ...(startsEarlier ? { startsEarlier: true } : {}), ...(until ? { until } : {}),
+      };
+      const time = e.allDay ? '' : startsEarlier ? '00:00' : e.start.dateTime ? wallClock(e.start.dateTime, z).time : '';
+      push(day.date, { item, rank: e.allDay ? 0 : 2, time, title: eventTitle(e) });
     }
   }
-  // Placed and ordered by the due time in the VIEWER's zone (a timed to-do is converted).
-  const placed = tasks.map((t) => ({ t, when: taskWhen(t, zone) })).filter((x): x is { t: Task; when: { date: ISODate; time: HHmm | null } } => x.when != null);
-  placed.sort((a, b) => {
-    const at = a.when.time ?? '99:99';
-    const bt = b.when.time ?? '99:99';
-    if (at !== bt) return at < bt ? -1 : 1;
-    return a.t.title.localeCompare(b.t.title);
-  });
-  for (const { t, when } of placed) push(when.date, { kind: 'task', key: `t:${t.id}`, task: t });
+  // Placed by the due time in the VIEWER's zone (a timed to-do is converted).
+  for (const t of tasks) {
+    const when = taskWhen(t, z);
+    if (!when) continue;
+    push(when.date, { item: { kind: 'task', key: `t:${t.id}`, task: t }, rank: when.time ? 2 : 1, time: when.time ?? '', title: t.title });
+  }
+  const cmp = (a: Sorted, b: Sorted) => {
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    if (a.time !== b.time) return a.time < b.time ? -1 : 1;
+    // Same minute: events before to-dos, then keep groupByDay's order (stable sort) or by title.
+    if (a.item.kind !== b.item.kind) return a.item.kind === 'event' ? -1 : 1;
+    return a.item.kind === 'event' ? 0 : a.title.localeCompare(b.title);
+  };
   return [...byDate.entries()]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([date, items]) => ({ date, items }));
+    .map(([date, items]) => ({ date, items: items.sort(cmp).map((x) => x.item) }));
 }
 
 /** Events that happen on `date` (multi-day all-day events included). */

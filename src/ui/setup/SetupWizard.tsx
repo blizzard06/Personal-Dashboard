@@ -16,6 +16,7 @@ import { CalendarChecklistStep, ConnectStep, HardeningStep, InstallStep, calenda
 import { MatchCalendarsStep, matchDone } from './MatchCalendarsStep';
 import { MonthlyReminderStep, TestPopupStep } from './TestPopupStep';
 import { TEST_POPUP_AMBER_DAYS } from './healthChecks';
+import { v } from '../theme';
 import { useSetupTicks } from './setupPrefs';
 
 export interface SetupWizardProps {
@@ -50,10 +51,13 @@ export function SetupWizard({ calendarList, calendarStatus, onChanged, requested
   ];
 
   const firstUnfinished = steps.find((s) => !s.done)?.id ?? null;
-  const [value, setValue] = useState<string | null>(firstUnfinished);
+  const anyDone = steps.some((s) => s.done);
+  // A fresh setup opens step 1; once any step is done, every step starts folded (a short page),
+  // and the person opens the one they want.
+  const initial = anyDone ? null : firstUnfinished;
+  const [value, setValue] = useState<string | null>(initial);
   const touched = useRef(false);
-  // Once the profile loads, open the first unfinished step (unless the person already chose one).
-  useEffect(() => { if (!touched.current) setValue(firstUnfinished); }, [firstUnfinished]);
+  useEffect(() => { if (!touched.current) setValue(initial); }, [initial]);
 
   useEffect(() => { if (requestedStep) open(requestedStep.id); }, [requestedStep]);
 
@@ -75,7 +79,16 @@ export function SetupWizard({ calendarList, calendarStatus, onChanged, requested
               <Accordion.Control aria-label={`Step ${i + 1}: ${s.title}, ${s.done ? 'done' : 'to do'}`}>
                 <Group gap="sm" wrap="nowrap" justify="space-between" pr="xs">
                   <Text fw={600} size="sm">{`${i + 1}. ${s.title}`}</Text>
-                  <Badge color={s.done ? 'green' : 'gray'} variant="light" tt="none" radius="sm" style={{ flex: 'none' }}>{s.done ? 'Done' : 'To do'}</Badge>
+                  <Badge
+                    color={s.done ? 'green' : 'gray'}
+                    variant="light"
+                    tt="none"
+                    radius="sm"
+                    // Body text colour on the tint (≥4.5:1, light and dark); the tint carries the state.
+                    styles={{ root: { flex: 'none', color: v('text') } }}
+                  >
+                    {s.done ? 'Done' : 'To do'}
+                  </Badge>
                 </Group>
               </Accordion.Control>
               <Accordion.Panel>

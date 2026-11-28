@@ -12,7 +12,7 @@ import type { Category, DocumentRecord, ISOTimestamp, ListId, Role, Task, UserPr
 import { ROLES, initialAlerts } from '../../domain/defaults';
 import { newId } from '../../domain/ids';
 import { canSetParent, nextSortOrder } from '../../domain/categories';
-import { isIdentityType } from '../../domain/documents';
+import { canonicalRenewalTitles, isIdentityType } from '../../domain/documents';
 
 /** Error with a Firestore-like `code`, so callers can tell refusals from other failures. */
 export class StoreError extends Error {
@@ -301,22 +301,31 @@ function changedKeys<T extends object>(before: T, after: T): (keyof T)[] {
 }
 
 const ownerOk = (t: Pick<Task, 'list'>, me: Role) => t.list === 'ours' || t.list === me;
-/** Canonical renewal title: "Renew <name>'s <type>" with no digits (same regex as the rules). */
-const RENEWAL_TITLE = /^Renew [^0-9]{1,120}$/;
-const RENEWAL_KEYS = new Set<keyof Task>(['title', 'list', 'assignees', 'dueDate', 'dueTime', 'timeZone', 'categoryId', 'status',
-  'completedAt', 'completedBy', 'alerts', 'updatedAt', 'deletedAt']);
+const RENEWAL_KEYS = new Set<keyof Task>(['title', 'notes', 'list', 'assignees', 'dueDate', 'dueTime', 'timeZone', 'categoryId', 'status',
+  'completedAt', 'completedBy', 'alerts', 'updatedAt']);
 const holderListOk = (t: Task, d: DocumentRecord) => d.holder === (t.list === 'ours' ? 'both' : t.list);
-/** Create on the partner's list: the document exists and is linked to this task in the same write. */
-function renewalCreateOk(t: Task, documentsAfter: readonly DocumentRecord[]): boolean {
-  if (t.sourceDocId == null || t.notes !== '' || t.status !== 'open' || !RENEWAL_TITLE.test(t.title)) return false;
-  const d = documentsAfter.find((x) => x.id === t.sourceDocId);
-  return d != null && d.deletedAt == null && holderListOk(t, d) && d.renewalTaskId === t.id;
+type Profiles = Partial<Record<Role, UserProfile>>;
+/** The canonical renewal (same as the rules' renewalShapeOk): no notes, canonical title, live document holding it. */
+function renewalShapeOk(t: Task, d: DocumentRecord | undefined, profiles: Profiles): boolean {
+  return d != null && t.notes === '' && d.deletedAt == null && d.renewalTaskId === t.id && holderListOk(t, d)
+    && canonicalRenewalTitles(d, profiles).includes(t.title);
 }
-function renewalUpdateOk(before: Task, after: Task, documents: readonly DocumentRecord[]): boolean {
-  if (before.sourceDocId == null || !RENEWAL_TITLE.test(after.title)) return false;
-  if (!changedKeys(before, after).every((k) => RENEWAL_KEYS.has(k))) return false;
+/** Create on the partner's list: the document exists and is linked to this task in the same write. */
+function renewalCreateOk(t: Task, documentsAfter: readonly DocumentRecord[], profiles: Profiles): boolean {
+  if (t.sourceDocId == null || t.status !== 'open') return false;
+  return renewalShapeOk(t, documentsAfter.find((x) => x.id === t.sourceDocId), profiles);
+}
+function renewalUpdateOk(before: Task, after: Task, documents: readonly DocumentRecord[], profiles: Profiles): boolean {
+  if (before.sourceDocId == null || before.deletedAt != null) return false;
   const d = documents.find((x) => x.id === before.sourceDocId);
-  return d != null && holderListOk(after, d);
+  const changed = changedKeys(before, after);
+  if (after.deletedAt != null) {
+    // Soft-delete only once the document no longer wants a renewal.
+    return changed.every((k) => k === 'deletedAt' || k === 'updatedAt') && d != null && (d.expiryDate == null || d.deletedAt != null);
+  }
+  if (!changed.every((k) => RENEWAL_KEYS.has(k))) return false;
+  if (changed.includes('categoryId') && before.categoryId != null) return false;
+  return renewalShapeOk(after, d, profiles);
 }
 /** completedBy is always the person recording the completion. */
 function completionOk(before: Task | null, after: Task, me: Role): boolean {
@@ -333,12 +342,16 @@ export function taskWriteRefusal(
   before: Task | null,
   after: Task,
   me: Role,
-  ctx: { documents: readonly DocumentRecord[]; categoriesAfter: readonly Category[] },
+  ctx: { documents: readonly DocumentRecord[]; categoriesAfter: readonly Category[]; profiles?: Profiles },
 ): string | null {
+  const profiles = ctx.profiles ?? {};
   if (!completionOk(before, after, me)) return 'A to-do can only be marked done by the person ticking it.';
   if (!before) {
     if (after.createdBy !== me) return 'A to-do must be created by the person adding it.';
-    return ownerOk(after, me) || renewalCreateOk(after, ctx.documents)
+    if (after.sourceDocId != null && ctx.documents.find((d) => d.id === after.sourceDocId)?.renewalTaskId !== after.id) {
+      return "A renewal to-do must be linked from its document.";
+    }
+    return ownerOk(after, me) || renewalCreateOk(after, ctx.documents, profiles)
       ? null
       : "You can add to-dos to your own list or Ours, not to your partner's list.";
   }
@@ -355,17 +368,20 @@ export function taskWriteRefusal(
     if (onlyAllowed && categoryOk) return null;
   }
   // Renewal task kept in line with its document (the document may already have its new holder).
-  if (renewalUpdateOk(before, after, ctx.documents)) return null;
+  if (renewalUpdateOk(before, after, ctx.documents, profiles)) return null;
   return "Your partner's personal list is read-only — you can only tick their to-dos done.";
 }
 
-/** Mirrors the rules for a document update: only the creator may soft-delete or restore. */
+/** Mirrors the rules for a document update: only the creator may soft-delete or restore; holder only by creator or holder. */
 export function documentWriteRefusal(before: DocumentRecord, after: DocumentRecord, me: Role): string | null {
   if (after.createdBy !== before.createdBy || after.createdAt !== before.createdAt || after.id !== before.id) {
     return "A document's id, creator and creation time can't change.";
   }
   if (after.deletedAt !== before.deletedAt && before.createdBy !== me) {
     return 'Only the person who added this document can remove it.';
+  }
+  if (after.holder !== before.holder && before.createdBy !== me && before.holder !== me) {
+    return 'Only the person who added this document, or whose it is, can change whose it is.';
   }
   const pointer = changedKeys(before, after).some((k) => DOC_POINTER_KEYS.has(k));
   if (pointer && before.createdBy !== me && before.holder !== me && before.driveOwner !== me) {

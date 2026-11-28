@@ -21,7 +21,8 @@ export function FilterChips({ value, onChange }: { value: CalendarView; onChange
       onChange={(v) => onChange(v as CalendarView)}
       data={options}
       aria-label="Show calendar"
-      styles={{ label: { minHeight: 36, display: 'flex', alignItems: 'center', justifyContent: 'center' }, root: { maxWidth: 520 } }}
+      className="duo-filter-chips"
+      styles={{ root: { maxWidth: 520 } }}
     />
   );
 }

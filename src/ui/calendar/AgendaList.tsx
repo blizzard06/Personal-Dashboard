@@ -53,7 +53,7 @@ export function AgendaList({ events, tasks, timeZone, today, until, from, onOpen
           <Stack gap={2}>
             {day.items.map((item) =>
               item.kind === 'event' ? (
-                <EventRow key={item.key} merged={item.merged} timeZone={timeZone} onOpen={onOpenEvent} continued={item.continued} />
+                <EventRow key={item.key} merged={item.merged} timeZone={timeZone} onOpen={onOpenEvent} continued={item.continued} day={day.date} />
               ) : (
                 <TaskChip key={item.key} task={item.task} timeZone={timeZone} />
               ),

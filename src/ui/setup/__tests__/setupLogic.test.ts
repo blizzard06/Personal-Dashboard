@@ -4,7 +4,7 @@ import type { CalendarListEntry } from '../../../services/backend';
 import type { Household } from '../../../domain/types';
 import { DEFAULT_HOUSEHOLD } from '../../../domain/defaults';
 import { fakeProfile } from '../../../test/fakeBackend';
-import { buildHealthRows, countRed, formatReminder, permissionProblems, type HealthInput } from '../healthChecks';
+import { buildHealthRows, countRed, formatReminder, permissionProblems, type HealthInput, problemOf } from '../healthChecks';
 import { matchCalendars } from '../calendarMatch';
 import { monthlyReminderBody, nextMonthStart, testPopupBody, writeTestBody } from '../setupEvents';
 
@@ -175,6 +175,17 @@ describe('buildHealthRows', () => {
     expect(state(unchecked, 'drive-permissions')).toBe('amber');
     const notUsed = buildHealthRows(input({ drive: { status: 'not-used', findings: [], checkedCount: 0, error: null, linkOnly: ['"Licence"'] } }));
     expect(state(notUsed, 'drive-permissions')).toBe('amber');
+    // A folder the partner isn't on yet is amber and says so.
+    const notShared = buildHealthRows(input({ drive: { status: 'ok', findings: [], checkedCount: 2, error: null, notShared: ['Your IDs folder'] } }));
+    expect(state(notShared, 'drive-permissions')).toBe('amber');
+    expect(notShared.find((r) => r.id === 'drive-permissions')?.detail).toMatch(/Your IDs folder isn't shared with Ben yet/);
+  });
+
+  it('the summary names the problem, never the pass-title', () => {
+    const rows = buildHealthRows(input({}));
+    const exp = rows.find((r) => r.id === 'last-export')!;
+    expect(problemOf(exp, 'Ben')).toBe('no backup this month');
+    expect(problemOf({ ...exp, id: 'partner-setup' }, 'Ben')).toBe("Ben's setup isn't finished");
   });
 
   it('waiting for the partner is not red', () => {

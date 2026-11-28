@@ -431,19 +431,40 @@ describe('reconciler: mutex', () => {
 });
 
 describe('reconciler: Deadlines calendar ids are checked', () => {
-  it("refuses a Deadlines id that points at someone's primary or the Ours calendar", async () => {
+  const base = (role: 'A' | 'B', patch: Record<string, unknown>) => ({
+    uid: role, role, email: role === 'A' ? 'asha@example.com' : 'ben@example.com', primaryCalendarId: role === 'A' ? 'asha@example.com' : 'ben@example.com',
+    extraCalendarIds: [], deadlinesCalendarId: null, ...patch,
+  }) as unknown as import('../../domain/types').UserProfile;
+  const HH = { oursCalendarId: 'ours@group.calendar.google.com' } as unknown as import('../../domain/types').Household;
+
+  it("refuses a partner's Deadlines id that points at my primary or the Ours calendar", async () => {
     const { safeDeadlineIds } = await import('../reconciler');
-    const base = (role: 'A' | 'B', patch: Record<string, unknown>) => ({
-      uid: role, role, email: role === 'A' ? 'asha@example.com' : 'ben@example.com', primaryCalendarId: role === 'A' ? 'asha@example.com' : 'ben@example.com',
-      extraCalendarIds: [], deadlinesCalendarId: null, ...patch,
-    }) as unknown as import('../../domain/types').UserProfile;
     const out = safeDeadlineIds(
       { A: base('A', { deadlinesCalendarId: 'dl-a@group.calendar.google.com' }), B: base('B', { deadlinesCalendarId: 'asha@example.com' }) },
-      { oursCalendarId: 'ours@group.calendar.google.com' } as unknown as import('../../domain/types').Household,
+      HH, 'A',
     );
     expect(out.A?.deadlinesCalendarId).toBe('dl-a@group.calendar.google.com');
     expect(out.B?.deadlinesCalendarId).toBeNull();
-    const ours = safeDeadlineIds({ A: base('A', { deadlinesCalendarId: 'ours@group.calendar.google.com' }) }, { oursCalendarId: 'ours@group.calendar.google.com' } as unknown as import('../../domain/types').Household);
+    const ours = safeDeadlineIds({ A: base('A', { deadlinesCalendarId: 'ours@group.calendar.google.com' }) }, HH, 'A');
     expect(ours.A?.deadlinesCalendarId).toBeNull();
+    const ownPrimary = safeDeadlineIds({ A: base('A', { deadlinesCalendarId: 'asha@example.com' }) }, HH, 'A');
+    expect(ownPrimary.A?.deadlinesCalendarId).toBeNull();
+  });
+
+  it("the partner can't switch off my reconciliation by copying or listing my Deadlines id (DL1, DL2)", async () => {
+    const { safeDeadlineIds } = await import('../reconciler');
+    const mine = 'dl-a@group.calendar.google.com';
+    // DL1: B sets their Deadlines id to mine.
+    const dl1 = safeDeadlineIds({ A: base('A', { deadlinesCalendarId: mine }), B: base('B', { deadlinesCalendarId: mine }) }, HH, 'A');
+    expect(dl1.A?.deadlinesCalendarId).toBe(mine);
+    expect(dl1.B?.deadlinesCalendarId).toBeNull();
+    // DL2: B lists my Deadlines id among their extra calendars.
+    const dl2 = safeDeadlineIds({ A: base('A', { deadlinesCalendarId: mine }), B: base('B', { deadlinesCalendarId: 'dl-b@group.calendar.google.com', extraCalendarIds: [mine] }) }, HH, 'A');
+    expect(dl2.A?.deadlinesCalendarId).toBe(mine);
+    expect(dl2.B?.deadlinesCalendarId).toBe('dl-b@group.calendar.google.com');
+    // On Ben's device his own id is trusted and mine (now colliding with his) is not used there.
+    const onBen = safeDeadlineIds({ A: base('A', { deadlinesCalendarId: mine }), B: base('B', { deadlinesCalendarId: mine }) }, HH, 'B');
+    expect(onBen.B?.deadlinesCalendarId).toBe(mine);
+    expect(onBen.A?.deadlinesCalendarId).toBeNull();
   });
 });

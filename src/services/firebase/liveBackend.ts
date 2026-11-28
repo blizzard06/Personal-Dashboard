@@ -4,7 +4,8 @@
  */
 import type { Backend } from '../backend';
 import type { AppConfig } from '../../config';
-import { initFirebase, wipeLocalData } from './firebaseApp';
+import { clearLeftoverLocalData, initFirebase, wipeLocalData } from './firebaseApp';
+import { localDataFlags } from '../localDataFlags';
 import { createAuthService } from './authService';
 import { createFirestoreStore } from './firestoreStore';
 import { createTokenBroker } from '../google/tokenBroker';
@@ -18,12 +19,15 @@ export function createLiveBackend(cfg: AppConfig): Backend {
   const auth = createAuthService(handles, {
     allowedEmailHashes: cfg.allowedEmailHashes,
     allowedEmails: cfg.allowedEmails,
-    // Nothing of the household stays readable on the device after Sign out.
+    // Nothing of the household stays readable on the device after the session ends, however it
+    // ended (this tab, another tab, revocation).
     afterSignOut: async () => {
       await wipeLocalData(handles);
       try { window.location.reload(); } catch { /* not in a browser */ }
     },
+    whenStartedSignedOut: () => clearLeftoverLocalData(handles),
   });
+  auth.onChange((s) => { if (s?.role) localDataFlags.markPresent(); });
   const store = createFirestoreStore(handles, auth);
   const tokens = createTokenBroker({ clientId: cfg.googleClientId, loginHint: () => auth.current()?.email ?? null });
   const calendar = createCalendarClient({ tokens });

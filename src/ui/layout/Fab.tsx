@@ -17,7 +17,7 @@ export function Fab({ variant }: { variant: 'tab' | 'header' }) {
             <IconPlus size={26} />
           </ActionIcon>
         ) : (
-          <Button leftSection={<IconPlus size={18} />} mih={40} variant="filled" aria-label="New to-do or event">New</Button>
+          <Button leftSection={<IconPlus size={18} />} mih={44} variant="filled" aria-label="New to-do or event">New</Button>
         )}
       </Menu.Target>
       <Menu.Dropdown>

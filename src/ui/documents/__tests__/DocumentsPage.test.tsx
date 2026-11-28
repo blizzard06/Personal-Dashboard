@@ -1,5 +1,5 @@
 /** Documents page + sheets (OWNER: ui-docs-setup-builder). Uses the shared fake backend. */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders } from '../../../test/render';
@@ -84,6 +84,10 @@ describe('AddDocumentSheet', () => {
   });
 
   it('upload: asks for the Drive token inside the tap, shares the folder, uploads with appProperties, then adds the renewal to-do', async () => {
+    // A phone (coarse pointer): the expiry is the native date field.
+    const realMatch = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ ...realMatch(q), matches: q.includes('pointer: coarse') })) as typeof window.matchMedia;
+    onTestFinished(() => { window.matchMedia = realMatch; });
     const { backend } = setup([]);
     const getToken = vi.spyOn(backend.tokens, 'getToken');
     const share = vi.spyOn(backend.drive, 'shareWithReader');

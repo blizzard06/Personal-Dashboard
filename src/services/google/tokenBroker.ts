@@ -17,7 +17,8 @@
  *   still returned (googleGrant then reports the missing ones).
  * - Expiry is tracked (60 s safety margin); onChange fires when a token is granted, expires,
  *   is rejected by Google (invalidate) or is disconnected.
- * - disconnect() revokes the token(s) (google.accounts.oauth2.revoke) and clears memory.
+ * - disconnect() revokes the token(s) (google.accounts.oauth2.revoke) and clears memory; a popup
+ *   still open is rejected, and its answer (if it still arrives) is revoked and dropped.
  */
 import type { GoogleScopeSet, TokenBroker, Unsub } from '../backend';
 import { GoogleApiError } from './errors';
@@ -79,7 +80,9 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
   const listeners = new Set<() => void>();
   let records: TokenRecord[] = [];
   const clients = new Map<GoogleScopeSet, GisTokenClient>();
-  const pending = new Map<GoogleScopeSet, { resolve: (t: string) => void; reject: (e: unknown) => void }>();
+  const pending = new Map<GoogleScopeSet, { resolve: (t: string) => void; reject: (e: unknown) => void; generation: number }>();
+  /** Bumped by disconnect(): a popup answer that arrives after it belongs to the earlier session and is dropped. */
+  let generation = 0;
   const inflight = new Map<GoogleScopeSet, Promise<string>>();
   let expiryTimer: ReturnType<typeof setTimeout> | null = null;
   let loadPromise: Promise<void> | null = null;
@@ -147,6 +150,12 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
   function onResponse(set: GoogleScopeSet, resp: GisTokenResponse) {
     const p = pending.get(set);
     pending.delete(set);
+    if (!p || p.generation !== generation) {
+      // Nobody is waiting any more (disconnected / signed out while the popup was open): never
+      // keep a token taken for an earlier session.
+      if (resp.access_token) void revokeAll([resp.access_token]);
+      return;
+    }
     if (resp.error || !resp.access_token) {
       const reason = resp.error ?? 'no_token';
       const kind = reason === 'access_denied' ? 'scope' : reason === 'popup_closed' || reason === 'popup_failed_to_open' ? 'popupClosed' : 'auth';
@@ -200,7 +209,7 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
     return new Promise<string>((resolve, reject) => {
       const previous = pending.get(set);
       if (previous) previous.reject(new GoogleApiError(0, 'Superseded by a new Google request.', 'popup_closed', 'popupClosed'));
-      pending.set(set, { resolve, reject });
+      pending.set(set, { resolve, reject, generation });
       try {
         const hint = opts.loginHint();
         clientFor(oauth2, set).requestAccessToken({
@@ -317,6 +326,11 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
     },
     async disconnect() {
       const tokens = [...new Set(records.map((r) => r.accessToken))];
+      generation += 1;
+      const waiting = [...pending.values()];
+      pending.clear();
+      inflight.clear();
+      for (const w of waiting) w.reject(new GoogleApiError(401, 'You were signed out while Google was open. Try again.', 'disconnected', 'auth'));
       records = [];
       clients.clear();
       forceSelectAccount = true;

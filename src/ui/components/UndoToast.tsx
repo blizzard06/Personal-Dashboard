@@ -30,8 +30,10 @@ export function showUndoToast({ message, onUndo, undoLabel = 'Undo', durationMs 
       <Group justify="space-between" wrap="nowrap" gap="sm">
         <Text size="sm" lineClamp={2} style={{ overflowWrap: 'anywhere' }}>{message}</Text>
         <Button
-          size="compact-sm"
+          size="sm"
+          mih={44}
           variant="subtle"
+          style={{ flex: 'none' }}
           onClick={() => {
             notifications.hide(id);
             void Promise.resolve(onUndo()).catch((e: unknown) => {

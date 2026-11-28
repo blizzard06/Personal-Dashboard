@@ -15,7 +15,7 @@ one hour a month on maintenance.
 | Alert events | Each person's Deadlines calendar | Rebuilt by the app from the to-dos, safe to lose |
 | Google Calendar / Drive access tokens | Phone memory only, never stored | — |
 | Firebase sign-in (refresh token) | The browser's IndexedDB on each signed-in device, until Sign out | Each person |
-| Offline copy of to-dos, categories, document index, profiles | The browser's IndexedDB (Firestore cache) on each signed-in device; wiped by Sign out | Each person |
+| Offline copy of to-dos, categories, document index, profiles | The browser's IndexedDB (Firestore cache) on each signed-in device; wiped when the session ends (Sign out in any tab, or "Sign out other devices" once that device next reaches Firestore) | Each person |
 | Code | GitHub repository | A (B as collaborator) |
 
 The app keeps no ID numbers, no file contents and no calendar events in Firestore. Exports

@@ -11,6 +11,7 @@ import { useToast } from '../../state/useToast';
 import { endsNextDay, validateEventForm, type EventForm, type EventFormErrors, type EventTarget } from './calendarUi';
 import { useEventActions } from './useEventActions';
 import { SheetFooter } from '../components/ResponsiveSheet';
+import { DateField, TimeField } from '../components/DateField';
 
 export interface EventFormPanelProps {
   initial: EventForm;
@@ -82,16 +83,15 @@ export function EventFormPanel({ initial, editing, onDone: done, onCancel: cance
               { value: 'ours', label: 'Ours', disabled: !oursReady },
             ]}
             fullWidth
-            styles={{ label: { minHeight: 36, display: 'flex', alignItems: 'center', justifyContent: 'center' } }}
           />
           {!oursReady ? <Text size="xs" c="dimmed">The Ours calendar isn’t set up yet, so new events go on your calendar.</Text> : null}
           {form.target === 'ours' ? <Text size="xs" c="dimmed">Ours events show in both of your Google Calendars, and you both get reminders.</Text> : null}
         </Stack>
       ) : null}
       <Group grow align="flex-start" gap="sm">
-        <TextInput type="date" label={form.allDay ? 'First day' : 'Date'} value={form.date} onChange={(e) => set('date', e.currentTarget.value)} error={errors.date} required />
+        <DateField label={form.allDay ? 'First day' : 'Date'} value={form.date} onChange={(d) => set('date', d)} error={errors.date} required />
         {form.allDay ? (
-          <TextInput type="date" label="Last day" value={form.lastDate} min={form.date} onChange={(e) => set('lastDate', e.currentTarget.value)} error={errors.lastDate} />
+          <DateField label="Last day" value={form.lastDate} min={form.date} onChange={(d) => set('lastDate', d)} error={errors.lastDate} />
         ) : null}
       </Group>
       <Switch
@@ -106,8 +106,8 @@ export function EventFormPanel({ initial, editing, onDone: done, onCancel: cance
       {!form.allDay ? (
         <Stack gap={4}>
           <Group grow gap="sm" align="flex-start">
-            <TextInput type="time" label="Starts" value={form.startTime} onChange={(e) => set('startTime', e.currentTarget.value)} error={errors.startTime} />
-            <TextInput type="time" label="Ends" value={form.endTime} onChange={(e) => set('endTime', e.currentTarget.value)} error={errors.endTime} />
+            <TimeField label="Starts" value={form.startTime} onChange={(t) => set('startTime', t)} error={errors.startTime} />
+            <TimeField label="Ends" value={form.endTime} onChange={(t) => set('endTime', t)} error={errors.endTime} />
           </Group>
           {endsNextDay(form) && !errors.endTime && form.endTime !== form.startTime ? <Text size="xs" c="dimmed">Ends the next day.</Text> : null}
         </Stack>

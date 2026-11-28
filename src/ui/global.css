@@ -46,3 +46,10 @@ button:focus-visible > .duo-tick:not([data-checked]) { border-color: var(--duo-a
 @media (max-width: 899.98px) {
   .mantine-Notifications-root[data-position^="bottom"] { bottom: calc(64px + 8px + env(safe-area-inset-bottom)); }
 }
+
+/* A standalone text link (not inside a sentence) gets a full 44 px tap target. */
+.duo-tap-link { display: inline-flex; align-items: center; min-height: 44px; }
+
+/* A sheet with a sticky footer (SheetFooter): the footer is the bottom edge, so the body's own
+   bottom padding would only show content scrolling beneath it. */
+.mantine-Drawer-body:has(.duo-sheet-footer), .mantine-Modal-body:has(.duo-sheet-footer) { padding-bottom: 0 !important; }

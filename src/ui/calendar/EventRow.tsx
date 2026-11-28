@@ -4,12 +4,12 @@
  */
 import { Box, Group, Stack, Text, UnstyledButton } from '@mantine/core';
 import { IconLock } from '@tabler/icons-react';
-import type { MergedEvent } from '../../domain/types';
+import type { ISODate, MergedEvent } from '../../domain/types';
 import { PersonBadge, PeopleBadges } from '../components/PersonBadge';
 import { useProfiles } from '../../state/useProfiles';
 import { personColorVar, v } from '../theme';
 import './calendar.css';
-import { eventTimeLabel, eventTitle, isDeclined, ownerBadges } from './calendarUi';
+import { eventDayInfo, eventTimeLabel, eventTimeParts, eventTitle, isDeclined, ownerBadges } from './calendarUi';
 
 export interface EventRowProps {
   merged: MergedEvent;
@@ -17,15 +17,22 @@ export interface EventRowProps {
   onOpen: (m: MergedEvent) => void;
   /** A later day of a multi-day event: a compact "continues" row. */
   continued?: boolean;
+  /** The day this row is listed under: a timed event that began earlier shows "→ 17:00" / "All day" there. */
+  day?: ISODate;
 }
 
-export function EventRow({ merged, timeZone, onOpen, continued = false }: EventRowProps) {
+export function EventRow({ merged, timeZone, onOpen, continued = false, day }: EventRowProps) {
   const { nameOf } = useProfiles();
   const e = merged.event;
   const declined = isDeclined(merged);
   const badges = ownerBadges(merged);
   const fullTime = eventTimeLabel(e, timeZone);
-  const time = continued ? (e.allDay ? 'All day' : 'Continues') : fullTime;
+  // Short time in the narrow column; the date range goes on the meta line under the title.
+  const parts = eventTimeParts(e, timeZone);
+  const info = day ? eventDayInfo(e, day, timeZone) : { startsEarlier: false };
+  const later = continued || info.startsEarlier;
+  const time = later ? (info.until ? `→ ${info.until}` : 'All day') : parts.time;
+  const meta = continued ? 'Continues' : info.startsEarlier ? parts.range ?? 'Continues' : parts.range;
   const title = eventTitle(e);
   const stripe = badges.ours ? personColorVar('ours') : merged.people.length === 1 && merged.people[0] ? personColorVar(merged.people[0]) : v('shared');
   const who = [badges.ours ? 'Ours' : null, ...merged.people.map(nameOf)].filter(Boolean).join(', ');
@@ -44,7 +51,7 @@ export function EventRow({ merged, timeZone, onOpen, continued = false }: EventR
     >
       <Group gap="sm" wrap="nowrap" align="flex-start">
         <Box aria-hidden="true" style={{ width: 3, alignSelf: 'stretch', borderRadius: 2, background: stripe, flex: 'none' }} />
-        <Text size="sm" c="dimmed" w={88} style={{ flex: 'none', fontVariantNumeric: 'tabular-nums', whiteSpace: e.allDay ? 'nowrap' : undefined }}>{time}</Text>
+        <Text size="sm" c="dimmed" w={88} style={{ flex: 'none', fontVariantNumeric: 'tabular-nums' }}>{time}</Text>
         <Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
           <Group gap={6} wrap="nowrap">
             {e.isPrivateHidden ? <IconLock size={14} aria-hidden="true" color={v('text-muted')} /> : null}
@@ -60,7 +67,7 @@ export function EventRow({ merged, timeZone, onOpen, continued = false }: EventR
               {title}
             </Text>
           </Group>
-          {continued ? <Text size="xs" c="dimmed">Continues</Text> : null}
+          {meta ? <Text size="xs" c="dimmed">{meta}</Text> : null}
           {!continued && e.location && !e.isPrivateHidden ? (
             <Text size="xs" c="dimmed" lineClamp={1} className="duo-plain-text">{e.location}</Text>
           ) : null}

@@ -95,8 +95,14 @@ async function sessionFor(user: User, opts: AuthAllowlist): Promise<Session> {
 /** The allowlist: hashes in production builds (no plain addresses in the bundle); plain emails in tests. */
 export interface AuthAllowlist {
   allowedEmailHashes?: string[]; allowedEmails?: string[];
-  /** After Firebase sign-out: wipe the local Firestore cache and reload (live backend). */
+  /**
+   * The session ended, by ANY route: this tab's Sign out, Sign out in another tab, or the account
+   * being signed out by Firebase. Called once per ended session (live backend: wipe the local
+   * Firestore cache and reload).
+   */
   afterSignOut?: () => Promise<void>;
+  /** The first known state is "signed out" (live backend: clear a cache an earlier session left). */
+  whenStartedSignedOut?: () => Promise<void>;
 }
 
 export function createAuthService(h: FirebaseHandles, opts: AuthAllowlist): AuthService {
@@ -116,14 +122,30 @@ export function createAuthService(h: FirebaseHandles, opts: AuthAllowlist): Auth
   // onAuthStateChanged.
   getRedirectResult(h.auth).catch((e: unknown) => console.warn('Google sign-in (redirect) failed:', authErrorMessage(e)));
 
+  let hadUser = false;
+  let ending: Promise<void> | null = null;
+  const sessionEnded = () => {
+    ending ??= (opts.afterSignOut?.() ?? Promise.resolve()).catch((e: unknown) => console.warn('Clean-up after sign-out failed:', e));
+    return ending;
+  };
+
   onAuthStateChanged(h.auth, (user) => {
     const mySeq = ++seq;
     if (!user) {
+      const wasKnown = known;
       current = null;
       known = true;
       emit();
+      if (hadUser) {
+        hadUser = false;
+        void sessionEnded();
+      } else if (!wasKnown) {
+        opts.whenStartedSignedOut?.().catch((e: unknown) => console.warn('Clearing old local data failed:', e));
+      }
       return;
     }
+    hadUser = true;
+    ending = null;
     sessionFor(user, opts).then(
       (s) => {
         if (mySeq !== seq) return;
@@ -170,8 +192,10 @@ export function createAuthService(h: FirebaseHandles, opts: AuthAllowlist): Auth
       }
     },
     async signOut() {
+      hadUser = true;
       await fbSignOut(h.auth);
-      await opts.afterSignOut?.();
+      // onAuthStateChanged(null) starts the clean-up; wait for that same run.
+      await sessionEnded();
     },
   };
 }

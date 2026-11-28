@@ -8,7 +8,7 @@
  */
 import type { Category, DocType, DocumentRecord, Household, ISODate, Role, Task, UserProfile } from './types';
 import type { NewTaskInput } from '../services/backend';
-import { DEFAULT_RENEWAL_LEAD_DAYS, DEMO_NAMES } from './defaults';
+import { DEFAULT_RENEWAL_LEAD_DAYS } from './defaults';
 import { findDocumentsCategoryId } from './categories';
 import { addDays, daysBetween, dayjs, isValidISODate, safeTimeZone } from './time';
 import { assigneesForList } from './tasks';
@@ -140,19 +140,34 @@ function cleanName(s: string): string {
   return s.replace(/[^\p{L}\p{M}'’ .&-]/gu, ' ').replace(/\s+/g, ' ').replace(/^[\s.'’&-]+|[\s.'’&-]+$/g, '').trim();
 }
 
-function holderFirstName(role: Role, profiles: Partial<Record<Role, UserProfile>>): string {
-  const first = cleanName(profiles[role]?.displayName.trim().split(/\s+/)[0] ?? '');
-  return first || DEMO_NAMES[role];
+/** A first name the rules can recompute: the first space-separated word of the holder's own displayName, letters only. */
+const SAFE_FIRST_NAME = /^[\p{L}\p{M}'’-]{1,40}$/u;
+
+function holderFirstName(role: Role, profiles: Partial<Record<Role, UserProfile>>): string | null {
+  const first = (profiles[role]?.displayName ?? '').trim().split(' ')[0] ?? '';
+  return SAFE_FIRST_NAME.test(first) ? first : null;
 }
 
 /**
- * "Renew Asha's passport" / "Renew our lease" ('both'). Built only from the holder's first name and
- * the document type, never from the user-typed title, so it never contains numbers from the document.
+ * "Renew Asha's passport" / "Renew our lease" ('both') / "Renew your passport" (holder has no
+ * profile yet, or a first name with digits or symbols). Built only from the holder's own profile
+ * name and the document type, never from the user-typed title, so it never contains numbers from
+ * the document. The Firestore rules recompute exactly this (renewalTitleOk), so the partner can
+ * only ever write the canonical title on the other person's list.
  */
 export function renewalTaskTitle(doc: Pick<DocumentRecord, 'docType' | 'holder' | 'title'>, profiles: Partial<Record<Role, UserProfile>>): string {
   const noun = DOC_TYPE_NOUNS[doc.docType] ?? 'document';
   if (doc.holder === 'both') return `Renew our ${noun}`;
-  return `Renew ${holderFirstName(doc.holder, profiles)}'s ${noun}`;
+  const first = holderFirstName(doc.holder, profiles);
+  return first ? `Renew ${first}'s ${noun}` : `Renew your ${noun}`;
+}
+
+/** Every title the rules accept for a renewal of `doc` written by someone who doesn't own the list. */
+export function canonicalRenewalTitles(doc: Pick<DocumentRecord, 'docType' | 'holder'>, profiles: Partial<Record<Role, UserProfile>>): string[] {
+  const noun = DOC_TYPE_NOUNS[doc.docType] ?? 'document';
+  if (doc.holder === 'both') return [`Renew our ${noun}`];
+  const raw = (profiles[doc.holder]?.displayName ?? '').trim().split(' ')[0] ?? '';
+  return [`Renew your ${noun}`, `Renew ${raw}'s ${noun}`];
 }
 
 /**
@@ -206,6 +221,9 @@ export function renewalSync(
   household: Household | null,
   profiles: Partial<Record<Role, UserProfile>>,
   categories: Category[],
+  /** Who is syncing. Moving the task onto the OTHER person's list clears its notes (the rules only
+   * let the partner write an empty-notes, canonical renewal there). */
+  me?: Role,
 ): RenewalSync {
   const desired = renewalTaskFor(doc, household, profiles, categories);
   // Only a task that really is this document's renewal counts (sourceDocId is immutable: an
@@ -224,6 +242,7 @@ export function renewalSync(
   if (listChanged) {
     patch.list = desired.list;
     patch.assignees = desired.assignees;
+    if (me && desired.list !== 'ours' && desired.list !== me && current.notes !== '') patch.notes = '';
   }
   const dateChanged = current.dueDate !== desired.dueDate;
   if (dateChanged) patch.dueDate = desired.dueDate;

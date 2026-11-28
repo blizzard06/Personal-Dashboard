@@ -31,7 +31,7 @@ export function CheckItem({ checked, onChange, label, description, link }: {
         size="md"
       />
       {link ? (
-        <Anchor href={link.href} target="_blank" rel="noopener noreferrer" size="sm" ml={34}>{link.label}</Anchor>
+        <Anchor href={link.href} target="_blank" rel="noopener noreferrer" size="sm" ml={34} className="duo-tap-link">{link.label}</Anchor>
       ) : null}
     </Stack>
   );

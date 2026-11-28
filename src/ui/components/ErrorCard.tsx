@@ -13,7 +13,7 @@ export function ErrorCard({ title = "Couldn't load this", message, onRetry, retr
     <Alert variant="light" color="red" title={title} role="alert">
       <Stack gap="xs" align="flex-start">
         <Text size="sm">{message}</Text>
-        {onRetry ? <Button size="xs" variant="light" color="red" onClick={onRetry} mih={36}>{retryLabel}</Button> : null}
+        {onRetry ? <Button size="xs" variant="light" color="red" onClick={onRetry} mih={44}>{retryLabel}</Button> : null}
       </Stack>
     </Alert>
   );

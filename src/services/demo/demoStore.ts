@@ -72,7 +72,7 @@ export function createDemoStore(rt: DemoStoreRuntime): DataStore {
   }
 
   function putTask(s: DemoState, me: Role, before: Task | null, after: Task, categoriesAfter: readonly Category[] = s.categories) {
-    const refusal = taskWriteRefusal(before, after, me, { documents: s.documents, categoriesAfter });
+    const refusal = taskWriteRefusal(before, after, me, { documents: s.documents, categoriesAfter, profiles: s.profiles });
     if (refusal) throw new StoreError('permission-denied', refusal);
     s.tasks = before ? s.tasks.map((t) => (t.id === after.id ? after : t)) : [...s.tasks, after];
   }
@@ -122,7 +122,7 @@ export function createDemoStore(rt: DemoStoreRuntime): DataStore {
       const updates = plan.tasks.map(({ id: tid, patch }) => {
         const before = taskOrThrow(s, tid);
         const after = applyTaskPatch(before, patch);
-        const refusal = taskWriteRefusal(before, after, me, { documents: s.documents, categoriesAfter });
+        const refusal = taskWriteRefusal(before, after, me, { documents: s.documents, categoriesAfter, profiles: s.profiles });
         if (refusal) throw new StoreError('permission-denied', refusal);
         return after;
       });

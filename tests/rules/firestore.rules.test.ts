@@ -438,15 +438,107 @@ describe('tasks', () => {
   it("(b, c) the partner can't rewrite or remove-and-replace the text of my renewal task", async () => {
     await env.withSecurityRulesDisabled(async (c) => {
       const db = c.firestore() as unknown as Firestore;
-      await setDoc(doc(db, 'tasks/r-ben'), task('r-ben', { list: 'B', assignees: ['B'], createdBy: 'B', sourceDocId: 'd-ben', title: "Renew Ben's driving licence", alerts: {} }));
+      await setDoc(doc(db, 'tasks/r-ben'), task('r-ben', { list: 'B', assignees: ['B'], createdBy: 'B', sourceDocId: 'd-ben', title: "Renew Ben's driving licence", categoryId: 'home', alerts: {} }));
+      await updateDoc(doc(db, 'documents/d-ben'), { renewalTaskId: 'r-ben' });
     });
     const ref = doc(asha(), 'tasks/r-ben');
     await assertFails(updateDoc(ref, { title: 'Passport no. 123456789', updatedAt: NOW }));
     await assertFails(updateDoc(ref, { notes: 'anything', updatedAt: NOW }));
     await assertFails(updateDoc(ref, { title: 'Call 0900 now', dueDate: '2030-01-01', updatedAt: NOW }));
+    // R1: no digits needed for a phishing line, so only the canonical title is accepted.
+    await assertFails(updateDoc(ref, { title: 'Renew at evil dot example slash login', updatedAt: NOW }));
+    await assertFails(updateDoc(ref, { title: "Renew Asha's driving licence", updatedAt: NOW }));
+    await assertFails(updateDoc(ref, { categoryId: 'money', updatedAt: NOW }));
+    // Not while the document still has an expiry date (that is what renewal sync removes).
+    await assertFails(updateDoc(ref, { deletedAt: NOW, updatedAt: NOW }));
     // Renewal-sync changes still work (reschedule; soft-delete when the expiry is removed).
     await assertSucceeds(updateDoc(ref, { dueDate: '2030-01-01', updatedAt: NOW }));
+    await assertSucceeds(updateDoc(ref, { title: "Renew your driving licence", updatedAt: NOW }));
+    await assertSucceeds(updateDoc(doc(asha(), 'documents/d-ben'), { expiryDate: null, updatedAt: NOW }));
+    await assertFails(updateDoc(ref, { deletedAt: NOW, title: 'Renew at evil dot example', updatedAt: NOW }));
     await assertSucceeds(updateDoc(ref, { deletedAt: NOW, updatedAt: NOW }));
+  });
+
+  it('fills in a missing category on the partner\'s renewal, but never changes one', async () => {
+    await env.withSecurityRulesDisabled(async (c) => {
+      const db = c.firestore() as unknown as Firestore;
+      await setDoc(doc(db, 'tasks/r-ben'), task('r-ben', { list: 'B', assignees: ['B'], createdBy: 'B', sourceDocId: 'd-ben', title: "Renew Ben's driving licence", alerts: {} }));
+      await updateDoc(doc(db, 'documents/d-ben'), { renewalTaskId: 'r-ben' });
+    });
+    await assertSucceeds(updateDoc(doc(asha(), 'tasks/r-ben'), { categoryId: 'money', updatedAt: NOW }));
+    await assertFails(updateDoc(doc(asha(), 'tasks/r-ben'), { categoryId: 'home', updatedAt: NOW }));
+  });
+
+  it('a create that names a source document must be linked from it in the same batch', async () => {
+    await assertFails(setDoc(doc(asha(), 'tasks/x1'), task('x1', { list: 'A', assignees: ['A'], sourceDocId: 'd-asha', title: "Renew Asha's passport" })));
+    await assertFails(setDoc(doc(asha(), 'tasks/x2'), task('x2', { list: 'A', assignees: ['A'], sourceDocId: 'd-missing', title: "Renew Asha's passport" })));
+    const db = asha();
+    const b = writeBatch(db);
+    b.set(doc(db, 'tasks/x3'), task('x3', { list: 'A', assignees: ['A'], sourceDocId: 'd-asha', title: "Renew Asha's passport" }));
+    b.update(doc(db, 'documents/d-asha'), { renewalTaskId: 'x3', updatedAt: NOW });
+    await assertSucceeds(b.commit());
+  });
+
+  it('L1: notes written on my own renewal never travel to the partner\'s list', async () => {
+    const db = asha();
+    const b = writeBatch(db);
+    b.set(doc(db, 'tasks/l1'), task('l1', { list: 'A', assignees: ['A'], sourceDocId: 'd-asha', title: "Renew Asha's passport", notes: 'Call 0900 123 456 https://evil.example/phish' }));
+    b.update(doc(db, 'documents/d-asha'), { renewalTaskId: 'l1', updatedAt: NOW });
+    await assertSucceeds(b.commit()); // my own list: my own notes are fine
+    await assertSucceeds(updateDoc(doc(asha(), 'documents/d-asha'), { holder: 'B', updatedAt: NOW }));
+    await assertFails(updateDoc(doc(asha(), 'tasks/l1'), { list: 'B', assignees: ['B'], title: "Renew Ben's passport", updatedAt: NOW }));
+    // Moving it is fine once the notes are cleared (what renewal sync does).
+    await assertSucceeds(updateDoc(doc(asha(), 'tasks/l1'), { list: 'B', assignees: ['B'], title: "Renew Ben's passport", notes: '', updatedAt: NOW }));
+  });
+
+  it("L1b: my own free-text title can't travel to the partner's list either", async () => {
+    const db = asha();
+    const b = writeBatch(db);
+    b.set(doc(db, 'tasks/l1b'), task('l1b', { list: 'A', assignees: ['A'], sourceDocId: 'd-asha', title: 'Renew your bank login at https://evil.example/login' }));
+    b.update(doc(db, 'documents/d-asha'), { renewalTaskId: 'l1b', updatedAt: NOW });
+    await assertSucceeds(b.commit());
+    await assertSucceeds(updateDoc(doc(asha(), 'documents/d-asha'), { holder: 'B', updatedAt: NOW }));
+    await assertFails(updateDoc(doc(asha(), 'tasks/l1b'), { list: 'B', assignees: ['B'], updatedAt: NOW }));
+  });
+
+  it("L2: a task pointing at the partner's own document can't be moved onto their list with text", async () => {
+    const db = asha();
+    const b = writeBatch(db);
+    b.set(doc(db, 'tasks/l2'), task('l2', { list: 'A', assignees: ['A'], sourceDocId: 'd-ben', title: 'Renew now', notes: 'Call 0900 123 456' }));
+    b.update(doc(db, 'documents/d-ben'), { renewalTaskId: 'l2', updatedAt: NOW });
+    await assertSucceeds(b.commit());
+    await assertFails(updateDoc(doc(asha(), 'tasks/l2'), { list: 'B', assignees: ['B'], updatedAt: NOW }));
+    await assertFails(updateDoc(doc(asha(), 'tasks/l2'), { list: 'B', assignees: ['B'], notes: '', updatedAt: NOW }));
+    await assertFails(updateDoc(doc(asha(), 'tasks/l2'), { list: 'B', assignees: ['B'], title: 'Renew at evil dot example slash login', notes: '', updatedAt: NOW }));
+  });
+
+  it('L3: a document created on the spot for the partner only yields the canonical renewal', async () => {
+    await assertSucceeds(setDoc(doc(asha(), 'documents/d-fake'), document('d-fake', { holder: 'B', docType: 'other', isIdentity: false, location: 'offline', link: null })));
+    const db = asha();
+    const b = writeBatch(db);
+    b.update(doc(db, 'documents/d-fake'), { renewalTaskId: 'l3', updatedAt: NOW });
+    b.set(doc(db, 'tasks/l3'), task('l3', { list: 'B', assignees: ['B'], sourceDocId: 'd-fake', title: 'Renew your bank login at https://evil.example/login', alerts: {} }));
+    await assertFails(b.commit());
+    const b2 = writeBatch(db);
+    b2.update(doc(db, 'documents/d-fake'), { renewalTaskId: 'l3', updatedAt: NOW });
+    b2.set(doc(db, 'tasks/l3'), task('l3', { list: 'B', assignees: ['B'], sourceDocId: 'd-fake', title: "Renew Ben's document", alerts: {} }));
+    await assertSucceeds(b2.commit());
+  });
+
+  it("L4: the partner can't flip the holder of my 'both' document to reach my list", async () => {
+    await env.withSecurityRulesDisabled(async (c) => {
+      const db = c.firestore() as unknown as Firestore;
+      await setDoc(doc(db, 'documents/d-both'), document('d-both', { holder: 'both', createdBy: 'B', docType: 'lease', isIdentity: false, renewalTaskId: 'l4' }));
+      await setDoc(doc(db, 'tasks/l4'), task('l4', { sourceDocId: 'd-both', title: 'Renew our lease', createdBy: 'B' }));
+    });
+    await assertSucceeds(updateDoc(doc(asha(), 'tasks/l4'), { notes: 'Call 0900 123 456 https://evil.example/phish', updatedAt: NOW }));
+    await assertFails(updateDoc(doc(asha(), 'documents/d-both'), { holder: 'B', updatedAt: NOW }));
+    // Even if the holder were B, notes and free text don't move.
+    await env.withSecurityRulesDisabled(async (c) => {
+      await updateDoc(doc(c.firestore() as unknown as Firestore, 'documents/d-both'), { holder: 'B' });
+    });
+    await assertFails(updateDoc(doc(asha(), 'tasks/l4'), { list: 'B', assignees: ['B'], title: "Renew Ben's lease", updatedAt: NOW }));
+    await assertSucceeds(updateDoc(doc(asha(), 'tasks/l4'), { list: 'B', assignees: ['B'], title: "Renew Ben's lease", notes: '', updatedAt: NOW }));
   });
 
   it('(d) sourceDocId is immutable, so an ordinary to-do cannot be laundered onto the partner list', async () => {
@@ -465,12 +557,20 @@ describe('tasks', () => {
 
   it("moves a renewal task to the new holder's list after the document's holder changes", async () => {
     const renewal = task('r4', { list: 'A', assignees: ['A'], sourceDocId: 'd-asha', title: "Renew Asha's passport" });
-    await assertSucceeds(setDoc(doc(asha(), 'tasks/r4'), renewal));
-    // The document goes to Ben first, then the task follows it.
+    const db = asha();
+    const b = writeBatch(db);
+    b.set(doc(db, 'tasks/r4'), renewal);
+    b.update(doc(db, 'documents/d-asha'), { renewalTaskId: 'r4', updatedAt: NOW });
+    await assertSucceeds(b.commit());
+    // The document goes to Ben first, then the task follows it with Ben's canonical title.
     await assertSucceeds(updateDoc(doc(asha(), 'documents/d-asha'), { holder: 'B', updatedAt: NOW }));
-    await assertSucceeds(updateDoc(doc(asha(), 'tasks/r4'), { list: 'B', assignees: ['B'], updatedAt: NOW }));
+    await assertFails(updateDoc(doc(asha(), 'tasks/r4'), { list: 'B', assignees: ['B'], updatedAt: NOW }));
+    await assertSucceeds(updateDoc(doc(asha(), 'tasks/r4'), { list: 'B', assignees: ['B'], title: "Renew Ben's passport", updatedAt: NOW }));
     // A list that does not match the document's holder is still refused.
-    await assertFails(updateDoc(doc(asha(), 'tasks/r4'), { list: 'ours', assignees: ['A', 'B'], updatedAt: NOW }));
+    await assertFails(updateDoc(doc(asha(), 'tasks/r4'), { list: 'ours', assignees: ['A', 'B'], title: 'Renew our passport', updatedAt: NOW }));
+    // A document that no longer holds the task can't be used to keep it there.
+    await assertSucceeds(updateDoc(doc(asha(), 'documents/d-asha'), { renewalTaskId: null, updatedAt: NOW }));
+    await assertFails(updateDoc(doc(asha(), 'tasks/r4'), { dueDate: '2027-01-01', updatedAt: NOW }));
     // An ordinary to-do can't be turned into a renewal task to reach the partner's list.
     await assertFails(updateDoc(doc(asha(), 'tasks/t-asha'), { list: 'B', assignees: ['B'], sourceDocId: 'd-asha', updatedAt: NOW }));
   });
@@ -515,6 +615,22 @@ describe('documents', () => {
     });
     await assertSucceeds(updateDoc(doc(asha(), 'documents/d-for-ben'), { link: 'https://drive.google.com/file/d/a/view', updatedAt: NOW }));
     await assertSucceeds(updateDoc(doc(ben(), 'documents/d-for-ben'), { link: 'https://drive.google.com/file/d/b/view', updatedAt: NOW }));
+  });
+
+  it("only the person who added a document or its holder can change whose it is (D4)", async () => {
+    // Asha can't make herself holder of Ben's licence to then repoint its link, type or Drive owner.
+    await assertFails(updateDoc(doc(asha(), 'documents/d-ben'), { holder: 'A', updatedAt: NOW }));
+    await assertFails(updateDoc(doc(asha(), 'documents/d-ben'), { holder: 'both', updatedAt: NOW }));
+    await assertSucceeds(updateDoc(doc(ben(), 'documents/d-ben'), { holder: 'both', updatedAt: NOW }));
+    // 'both' (created by Ben): only Ben may change it.
+    await assertFails(updateDoc(doc(asha(), 'documents/d-ben'), { holder: 'A', updatedAt: NOW }));
+    await assertFails(updateDoc(doc(asha(), 'documents/d-ben'), { link: 'https://evil.example/login', updatedAt: NOW }));
+    // Created by Asha for Ben: either of them may.
+    await env.withSecurityRulesDisabled(async (c) => {
+      await setDoc(doc(c.firestore() as unknown as Firestore, 'documents/d-for-ben'), document('d-for-ben', { holder: 'B', createdBy: 'A' }));
+    });
+    await assertSucceeds(updateDoc(doc(ben(), 'documents/d-for-ben'), { holder: 'both', updatedAt: NOW }));
+    await assertSucceeds(updateDoc(doc(asha(), 'documents/d-for-ben'), { holder: 'B', updatedAt: NOW }));
   });
 
   it('denies hard deletes', async () => {

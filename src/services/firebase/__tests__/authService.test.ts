@@ -113,6 +113,45 @@ describe('createAuthService', () => {
   });
 });
 
+describe('createAuthService: local data clean-up when the session ends', () => {
+  it('runs afterSignOut when the session ends by ANY route (e.g. Sign out in another tab), once', async () => {
+    const afterSignOut = vi.fn(async () => {});
+    const whenStartedSignedOut = vi.fn(async () => {});
+    const auth = createAuthService(handles, { allowedEmails: ALLOWED, afterSignOut, whenStartedSignedOut });
+    const seen: (Session | null)[] = [];
+    auth.onChange((s) => seen.push(s));
+    fb.stateCb?.(user('asha@example.com'));
+    await vi.waitFor(() => expect(seen.length).toBe(1));
+    // Another tab signs out: Firebase reports null here without this tab's signOut().
+    fb.stateCb?.(null);
+    expect(afterSignOut).toHaveBeenCalledTimes(1);
+    fb.stateCb?.(null);
+    expect(afterSignOut).toHaveBeenCalledTimes(1);
+    expect(whenStartedSignedOut).not.toHaveBeenCalled();
+  });
+
+  it("this tab's Sign out waits for the same single clean-up", async () => {
+    const afterSignOut = vi.fn(async () => {});
+    const auth = createAuthService(handles, { allowedEmails: ALLOWED, afterSignOut });
+    const seen: (Session | null)[] = [];
+    auth.onChange((s) => seen.push(s));
+    fb.stateCb?.(user('asha@example.com'));
+    await vi.waitFor(() => expect(seen.length).toBe(1));
+    fb.signOut.mockImplementationOnce(async () => { fb.stateCb?.(null); });
+    await auth.signOut();
+    expect(afterSignOut).toHaveBeenCalledTimes(1);
+  });
+
+  it('starting signed out clears a cache an earlier session left (no afterSignOut)', async () => {
+    const afterSignOut = vi.fn(async () => {});
+    const whenStartedSignedOut = vi.fn(async () => {});
+    createAuthService(handles, { allowedEmails: ALLOWED, afterSignOut, whenStartedSignedOut });
+    fb.stateCb?.(null);
+    expect(whenStartedSignedOut).toHaveBeenCalledTimes(1);
+    expect(afterSignOut).not.toHaveBeenCalled();
+  });
+});
+
 describe('isIosStandalone', () => {
   const nav = (userAgent: string, extra: Record<string, unknown> = {}) => ({ userAgent, maxTouchPoints: 0, ...extra }) as unknown as Navigator;
   it('detects iPhone and iPad home-screen apps only', () => {

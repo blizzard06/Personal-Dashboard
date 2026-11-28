@@ -134,7 +134,7 @@ firebase use --add                       # pick your project, alias "default"
 # 8a. Bootstrap rules: each person may create only their own profile, matched by email.
 npm run rules:render -- --bootstrap
 npm run build
-firebase deploy --only hosting,firestore:rules,firestore:indexes
+ALLOW_CSP_REPORT_ONLY=1 firebase deploy --only hosting,firestore:rules,firestore:indexes   # Phase 0: CSP still Report-Only
 ```
 
 8b. Both of you open `https://<domain>` and tap **Sign in with Google**. The app has no shared
@@ -166,7 +166,7 @@ From your own machine (no CI deploy token, on purpose):
 ```bash
 npm run typecheck && npm test && npm run test:rules
 npm run build
-firebase deploy --only hosting,firestore:rules,firestore:indexes
+ALLOW_CSP_REPORT_ONLY=1 firebase deploy --only hosting,firestore:rules,firestore:indexes   # until T3 below is done
 ```
 
 `firebase.json` sends the security headers. The CSP is sent as **Report-Only** at first, and
@@ -178,6 +178,11 @@ required step, not an option:
    pages, so redirect sign-in is the test that matters.
 2. When there are no violations, rename the header key to `Content-Security-Policy` and deploy
    again. Repeat T3 once with the enforcing header.
+
+A hosting deploy checks this (`scripts/check-csp.mjs`, run by `predeploy` in `firebase.json`): while
+the header is still Report-Only it **fails**, unless you deploy with `ALLOW_CSP_REPORT_ONLY=1`
+(e.g. `ALLOW_CSP_REPORT_ONLY=1 firebase deploy --only hosting`), which is meant for the Phase 0
+test deploys only.
 
 `frame-src` allows only `'self'` and `accounts.google.com`: `authDomain` is the hosting domain
 (step 3), so no `*.firebaseapp.com` frame is needed. If you kept `authDomain` on

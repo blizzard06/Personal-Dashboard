@@ -30,6 +30,7 @@ import { useHousehold } from '../../state/useHousehold';
 import { useCategories } from '../../state/useCategories';
 import { useToast } from '../../state/useToast';
 import { ResponsiveSheet, SheetFooter } from '../components/ResponsiveSheet';
+import { DateField } from '../components/DateField';
 import { defaultTitle, docTypeOptions, looksLikeNumber } from './documentUi';
 import { useDriveUpload } from './useDriveUpload';
 import { UploadProgress } from './UploadProgress';
@@ -415,11 +416,11 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
             maxLength={120}
           />
 
-          <TextInput
+          <DateField
             label="Expiry date (optional)"
-            type="date"
             value={form.expiryDate}
-            onChange={(e) => patchForm({ expiryDate: e.currentTarget.value })}
+            onChange={(d) => patchForm({ expiryDate: d })}
+            clearable
             error={errors.expiryDate}
             description={form.expiryDate ? `A renewal to-do will be due ${lead} days before it expires.` : 'Add one to get a renewal to-do.'}
           />

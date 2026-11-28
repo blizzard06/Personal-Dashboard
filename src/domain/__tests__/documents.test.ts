@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DOC_TYPE_LABELS, driveAppProperties, driveFileName, expiryBadge, IDENTITY_DOC_TYPES, isIdentityType, leadDaysFor,
-  ownFolderName, renewalSync, renewalTaskFor, renewalTaskTitle, validateVaultLink,
+  canonicalRenewalTitles, ownFolderName, renewalSync, renewalTaskFor, renewalTaskTitle, validateVaultLink,
 } from '../documents';
 import { starterCategoryId, starterCategorySeed } from '../categories';
 import type { DocType, Task } from '../types';
@@ -129,7 +129,11 @@ describe('renewal task', () => {
     expect(renewalTaskTitle({ docType: 'passport', holder: 'A', title: 'Passport 123456789' }, PROFILES)).toBe("Renew Asha's passport");
     expect(renewalTaskTitle({ docType: 'drivingLicence', holder: 'B', title: 'DL X1234' }, PROFILES)).toBe("Renew Ben's driving licence");
     expect(renewalTaskTitle({ docType: 'lease', holder: 'both', title: 'Flat 12' }, PROFILES)).toBe('Renew our lease');
-    expect(renewalTaskTitle({ docType: 'nationalId', holder: 'A', title: '' }, {})).toBe("Renew Asha's national ID");
+    // No profile yet (the holder hasn't signed in), or a name the rules can't recompute: "your".
+    expect(renewalTaskTitle({ docType: 'nationalId', holder: 'A', title: '' }, {})).toBe('Renew your national ID');
+    expect(renewalTaskTitle({ docType: 'passport', holder: 'B', title: '' }, { B: profile('B', { displayName: 'B3n http://x' }) })).toBe('Renew your passport');
+    expect(canonicalRenewalTitles({ docType: 'passport', holder: 'B' }, PROFILES)).toEqual(['Renew your passport', "Renew Ben's passport"]);
+    expect(canonicalRenewalTitles({ docType: 'lease', holder: 'both' }, PROFILES)).toEqual(['Renew our lease']);
     const numbered = { A: profile('A', { displayName: 'Asha 0123' }) };
     expect(renewalTaskTitle({ docType: 'passport', holder: 'A', title: '' }, numbered)).toBe("Renew Asha's passport");
     for (const t of Object.keys(DOC_TYPE_LABELS) as DocType[]) {
@@ -158,7 +162,7 @@ describe('renewal task', () => {
     const input = renewalTaskFor(doc({ holder: 'B', docType: 'drivingLicence', expiryDate: '2026-12-31' }), HOUSEHOLD, profiles, CATS);
     expect(input).toMatchObject({ list: 'B', assignees: ['B'], dueDate: '2026-11-01', timeZone: 'Asia/Tokyo' });
     expect(renewalTaskFor(doc({ holder: 'B', docType: 'nationalId', expiryDate: '2028-02-29' }), HOUSEHOLD, {}, [])).toMatchObject({
-      dueDate: '2027-09-02', timeZone: 'UTC', categoryId: null, title: "Renew Ben's national ID",
+      dueDate: '2027-09-02', timeZone: 'UTC', categoryId: null, title: 'Renew your national ID',
     });
     expect(renewalTaskFor(doc({ renewalLeadDays: 0 }), HOUSEHOLD, PROFILES, CATS)?.dueDate).toBe('2031-04-02');
   });
@@ -204,6 +208,17 @@ describe('renewalSync (exactly one renewal task)', () => {
   it('holder change moves the task to the new list and assignees', () => {
     const r = sync(doc({ holder: 'both' }), fromInput());
     expect(r).toEqual({ kind: 'update', taskId: 'rt1', patch: { title: 'Renew our passport', list: 'ours', assignees: ['A', 'B'] } });
+  });
+
+  it("moving to the other person's list clears notes (the rules only accept an empty-notes renewal there)", () => {
+    const withNotes = fromInput({ notes: 'Booked for March' });
+    const toBen = renewalSync(doc({ holder: 'B' }), withNotes, HOUSEHOLD, PROFILES, CATS, 'A');
+    expect(toBen).toMatchObject({ kind: 'update', patch: { list: 'B', assignees: ['B'], notes: '', title: "Renew Ben's passport" } });
+    // To Ours (shared) or by the new holder themself, the notes stay.
+    const toOurs = renewalSync(doc({ holder: 'both' }), withNotes, HOUSEHOLD, PROFILES, CATS, 'A');
+    expect(toOurs.kind === 'update' && 'notes' in toOurs.patch).toBe(false);
+    const byBen = renewalSync(doc({ holder: 'B' }), withNotes, HOUSEHOLD, PROFILES, CATS, 'B');
+    expect(byBen.kind === 'update' && 'notes' in byBen.patch).toBe(false);
   });
 
   it('fills a missing category but never overrides a chosen one', () => {

@@ -8,7 +8,7 @@
  * - Ours view = Ours calendar events + personal events whose effective flag is '1'.
  */
 import type { CalEvent, CalendarSource, ISODate, MergedEvent, Role } from './types';
-import { addDays, eventStartDate, eventStartMs, safeTimeZone } from './time';
+import { addDays, eventStartDate, eventStartMs, localDateOf, safeTimeZone } from './time';
 
 export type CalendarView = 'ours' | 'A' | 'B' | 'everything';
 export type ShowOnSharedFlag = '1' | '0' | null;
@@ -254,8 +254,9 @@ const MAX_SPAN_DAYS = 400;
 
 /**
  * Group sorted merged events by local start date in `zone` (multi-day all-day events appear on
- * each day they span; Google's all-day end date is exclusive). Timed events appear on their start
- * day only. Days ascending; within a day all-day first, then by start.
+ * each day they span; Google's all-day end date is exclusive). Timed events appear on every local
+ * day from their start to their end (an overnight or multi-day event is on each day it touches).
+ * Days ascending; within a day all-day first, then by start.
  */
 export function groupByDay(merged: MergedEvent[], zone: string): { date: ISODate; events: MergedEvent[] }[] {
   const z = safeTimeZone(zone);
@@ -275,7 +276,16 @@ export function groupByDay(merged: MergedEvent[], zone: string): { date: ISODate
         for (let i = 1; d < end.date && i < MAX_SPAN_DAYS; i++, d = addDays(d, 1)) push(d, m);
       }
     } else {
-      push(eventStartDate(start, z), m);
+      // Timed: on every local day it touches, from its start to the day of (end − 1 ms), so a
+      // conference or an overnight event also shows on the days after its start.
+      const first = eventStartDate(start, z);
+      push(first, m);
+      const endMs = end.dateTime ? Date.parse(end.dateTime) : NaN;
+      if (first && Number.isFinite(endMs) && endMs - 1 > eventStartMs(start, z)) {
+        const last = localDateOf(new Date(endMs - 1), z);
+        let d = addDays(first, 1);
+        for (let i = 1; d <= last && i < MAX_SPAN_DAYS; i++, d = addDays(d, 1)) push(d, m);
+      }
     }
   }
   const cmpWithin = (a: MergedEvent, b: MergedEvent) => {

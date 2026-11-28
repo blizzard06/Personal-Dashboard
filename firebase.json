@@ -1,5 +1,6 @@
 {
   "hosting": {
+    "predeploy": ["node scripts/check-csp.mjs"],
     "public": "dist",
     "ignore": [
       "firebase.json",

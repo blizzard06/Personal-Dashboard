@@ -53,7 +53,10 @@ export function CalendarPage() {
   const { openEventSheet } = useEditors();
   const hidden = usePendingDeletes();
   const today = useToday(cal.timeZone);
+  // The selected day ("+" pre-fills it) and where the grid starts are separate: tapping a day
+  // selects it without moving the columns; only Previous / Today / Next move the grid.
   const [selected, setSelected] = useState<ISODate>(today);
+  const [anchor, setAnchor] = useState<ISODate>(today);
   useEffect(() => setSelected((s) => (s < today ? today : s)), [today]);
 
   const layout: CalendarPrefs['layout'] = desktop ? prefs.layout : 'agenda';
@@ -137,8 +140,11 @@ export function CalendarPage() {
           <MonthWeekGrid
             view={layout as GridView}
             onViewChange={(v) => updatePrefs({ layout: v })}
-            date={selected}
-            onDateChange={setSelected}
+            anchor={anchor}
+            onAnchorChange={setAnchor}
+            selected={selected}
+            onSelect={setSelected}
+            loaded={{ from, until }}
             events={cal.needsToken ? [] : events}
             tasks={chips}
             timeZone={cal.timeZone}

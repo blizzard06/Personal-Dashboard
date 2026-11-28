@@ -194,9 +194,11 @@ function GoogleSection() {
         ) : null}
       </Group>
       <Text size="xs" c="dimmed">
-        The connection is kept in memory only, so you tap to reconnect after the app has been closed. To remove the app's access completely, use{' '}
-        <Anchor href={LINKS.permissions} target="_blank" rel="noopener noreferrer" size="xs" underline="always">Google account permissions</Anchor>.
+        The connection is kept in memory only, so you tap to reconnect after the app has been closed. To remove the app's access completely, use your Google account's permissions page:
       </Text>
+      <Anchor href={LINKS.permissions} target="_blank" rel="noopener noreferrer" size="sm" underline="always" className="duo-tap-link" style={{ alignSelf: 'flex-start' }}>
+        Google account permissions
+      </Anchor>
       <ConfirmSheet
         opened={confirmDisconnect}
         onClose={() => setConfirmDisconnect(false)}
@@ -358,7 +360,7 @@ function RecentlyDeletedSection() {
           </Stack>
           <Button
             size="xs"
-            mih={36}
+            mih={44}
             variant="light"
             loading={busy === t.id}
             onClick={() => {

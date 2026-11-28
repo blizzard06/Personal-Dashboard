@@ -3,7 +3,7 @@
  * to-do and creates the next one (useDocuments().markRenewed). OWNER: ui-docs-setup-builder.
  * A replacement file goes into MY Drive folder (the Drive token is requested inside the tap).
  */
-import { Button, Checkbox, FileInput, Group, Stack, Text, TextInput } from '@mantine/core';
+import { Button, Checkbox, FileInput, Group, Stack, Text } from '@mantine/core';
 import { useEffect, useRef, useState } from 'react';
 import type { DocumentRecord, ISODate } from '../../domain/types';
 import { driveAppProperties, driveFileName } from '../../domain/documents';
@@ -13,6 +13,7 @@ import { useProfiles } from '../../state/useProfiles';
 import { useBackend } from '../../state/useBackend';
 import { useToast } from '../../state/useToast';
 import { ResponsiveSheet } from '../components/ResponsiveSheet';
+import { DateField } from '../components/DateField';
 import { useDriveUpload } from './useDriveUpload';
 import { UploadProgress } from './UploadProgress';
 
@@ -94,14 +95,7 @@ export function MarkRenewedSheet({ opened, onClose, doc }: MarkRenewedSheetProps
     <ResponsiveSheet opened={opened} onClose={() => { up.abort(); onClose(); }} title={`Mark ${current.title} renewed`}>
       <Stack gap="md">
         <Text size="sm" c="dimmed">This ticks off the current renewal to-do and sets up the next one from the new expiry date.</Text>
-        <TextInput
-          label="New expiry date"
-          type="date"
-          value={expiry}
-          onChange={(e) => setExpiry(e.currentTarget.value)}
-          disabled={noExpiry}
-          error={error}
-        />
+        <DateField label="New expiry date" value={expiry} onChange={setExpiry} disabled={noExpiry} error={error} />
         <Checkbox label="No expiry date" checked={noExpiry} onChange={(e) => setNoExpiry(e.currentTarget.checked)} />
         <Stack gap={4}>
           <FileInput

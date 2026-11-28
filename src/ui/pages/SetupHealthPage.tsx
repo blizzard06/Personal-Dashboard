@@ -21,7 +21,7 @@ import { HealthRows } from '../setup/HealthRows';
 import { AlertCleanupSection } from '../setup/AlertCleanupSection';
 import { SetupWizard } from '../setup/SetupWizard';
 import { useHealthChecks } from '../setup/useHealthChecks';
-import type { HealthRow } from '../setup/healthChecks';
+import { problemOf, type HealthRow } from '../setup/healthChecks';
 
 export function SetupHealthPage() {
   const { me, partner, partnerRole, nameOf, loading } = useProfiles();
@@ -69,25 +69,30 @@ export function SetupHealthPage() {
     }
   }
 
-  // Every check that only waits for a calendar token folds into ONE row with one Connect button,
-  // instead of repeating "Connect Google Calendar on this device to check" on each.
-  const waitingRows = health.rows.filter((r) => r.state === 'unknown' && r.action === 'connect-calendar');
-  const waitingForCalendar = waitingRows.length;
-  const rows = health.rows.filter((r) => !(r.state === 'unknown' && r.action === 'connect-calendar'));
+  // Every check that only waits for a Google token on this device (Calendar or Drive) folds into
+  // ONE row with its Connect buttons, instead of repeating "Connect … to check" on each.
+  const waits = (r: HealthRow) => r.state === 'unknown' && (r.action === 'connect-calendar' || r.action === 'connect-drive');
+  const waitingRows = health.rows.filter(waits);
+  const waitingForCalendar = waitingRows.some((r) => r.action === 'connect-calendar');
+  const waitingForDrive = waitingRows.some((r) => r.action === 'connect-drive');
+  const rows = health.rows.filter((r) => !waits(r));
   const [waitingOpen, setWaitingOpen] = useState(false);
+  const needs = [waitingForCalendar ? 'Google Calendar' : null, waitingForDrive ? 'Google Drive' : null].filter(Boolean).join(' and ');
 
-  // The summary comes from the worst row, so it never says "Nothing needs fixing" above a warning.
+  // The summary comes from the worst row and names the problem, so it never says "Nothing needs
+  // fixing" above a warning (and never reads like a pass, e.g. "backup exported this month").
   const amberRows = rows.filter((r) => r.state === 'amber');
   const summary = health.redCount > 0
     ? `${health.redCount} ${health.redCount === 1 ? 'thing needs' : 'things need'} fixing.`
-    : amberRows.length === 1 ? `1 thing to look at: ${amberRows[0]!.title.toLowerCase()}.`
+    : amberRows.length === 1 ? `1 thing to look at: ${problemOf(amberRows[0]!, partnerName)}.`
       : amberRows.length > 1 ? `${amberRows.length} things to look at.`
-        : waitingForCalendar > 0 ? 'Nothing needs fixing so far.' : 'Everything looks good.';
+        : waitingRows.length > 0 ? 'Nothing needs fixing so far.' : 'Everything looks good.';
 
   const last = health.lastCheckedAt;
+  // No "Live checks need Google Calendar" here: the folded row below already says so.
   const lastLabel = last
     ? `Last checked ${String(last.getHours()).padStart(2, '0')}:${String(last.getMinutes()).padStart(2, '0')}`
-    : google.connected.calendar ? 'Checking…' : 'Live checks need Google Calendar';
+    : google.connected.calendar ? 'Checking…' : null;
 
   return (
     <Stack gap="xl">
@@ -98,7 +103,7 @@ export function SetupHealthPage() {
         <Group justify="space-between" align="center" mb="xs" wrap="wrap">
           <Title order={2} fz={20} id="health-title">Health</Title>
           <Group gap="xs">
-            <Text size="sm" c="dimmed">{lastLabel}</Text>
+            {lastLabel ? <Text size="sm" c="dimmed">{lastLabel}</Text> : null}
             <Button size="sm" mih={44} variant="default" onClick={() => {
               if (!google.connected.calendar) void google.connect('calendar').then((r) => { if (r.ok) health.recheck(); });
               else health.recheck();
@@ -111,13 +116,22 @@ export function SetupHealthPage() {
         {loading ? <ListSkeleton rows={4} label="Loading health checks" /> : (
           <>
             <Text size="sm" c="dimmed" mb="xs">{summary}</Text>
-            {waitingForCalendar > 0 ? (
+            {waitingRows.length > 0 ? (
               <Box mb="xs" p="sm" style={{ border: `1px solid ${v('border')}`, borderRadius: 8 }}>
                 <Group justify="space-between" wrap="wrap" gap="sm">
-                  <Text size="sm" fw={500}>{`${waitingForCalendar} ${waitingForCalendar === 1 ? 'check needs' : 'checks need'} Google Calendar on this device`}</Text>
-                  <Button size="sm" mih={44} variant="light" loading={google.pending === 'calendar'} onClick={() => onAction({ ...waitingRows[0]!, action: 'connect-calendar' })}>
-                    Connect Google Calendar
-                  </Button>
+                  <Text size="sm" fw={500}>{`${waitingRows.length} ${waitingRows.length === 1 ? 'check needs' : 'checks need'} ${needs} on this device`}</Text>
+                  <Group gap="xs">
+                    {waitingForCalendar ? (
+                      <Button size="sm" mih={44} variant="light" loading={google.pending === 'calendar'} onClick={() => onAction({ ...waitingRows[0]!, action: 'connect-calendar' })}>
+                        Connect Google Calendar
+                      </Button>
+                    ) : null}
+                    {waitingForDrive ? (
+                      <Button size="sm" mih={44} variant="light" loading={google.pending === 'drive'} onClick={() => onAction({ ...waitingRows[0]!, action: 'connect-drive' })}>
+                        Connect Google Drive
+                      </Button>
+                    ) : null}
+                  </Group>
                 </Group>
                 <UnstyledButton
                   onClick={() => setWaitingOpen((o) => !o)}

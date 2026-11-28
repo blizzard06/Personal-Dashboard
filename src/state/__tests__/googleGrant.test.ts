@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTokenBroker, type GisOauth2, type GisTokenClientConfig, type GisTokenResponse } from '../../services/google/tokenBroker';
 import { createCalendarClient } from '../../services/google/calendarClient';
 import { SCOPES } from '../../services/google/scopes';
-import type { Backend } from '../../services/backend';
+import type { Backend, Session } from '../../services/backend';
 import { requestGrant } from '../googleGrant';
 import { googleSignals } from '../signals';
 
@@ -47,8 +47,9 @@ function setup() {
   }) as typeof fetch;
   const calendar = createCalendarClient({ tokens, fetchImpl, sleep: async () => {}, random: () => 0 });
   const updateMyProfile = vi.fn(async () => {});
-  const backend = { tokens, calendar, store: { updateMyProfile } } as unknown as Backend;
-  return { tokens, calendar, backend };
+  const auth = { session: { uid: 'uid-asha', email: 'asha@example.com', role: 'A', authTime: 1 } as Session | null, current() { return auth.session; } };
+  const backend = { tokens, calendar, store: { updateMyProfile }, auth } as unknown as Backend;
+  return { tokens, calendar, backend, auth };
 }
 
 const ctx = { sessionEmail: 'asha@example.com', myProfile: null };
@@ -121,5 +122,44 @@ describe('requestGrant', () => {
     gis.next = { access_token: 'tok-asha-drive', expires_in: 3600, scope: 'openid email' };
     const r = await requestGrant(backend, ctx, 'drive');
     expect(r).toMatchObject({ ok: false, error: { kind: 'scope-missing', missing: SCOPES.drive } });
+  });
+
+  it('P8: no session email to compare with → the token is refused (fail closed)', async () => {
+    const { tokens, backend } = setup();
+    gis.next = { access_token: 'tok-work', expires_in: 3600, scope: `openid email ${CAL}` };
+    const r = await requestGrant(backend, { sessionEmail: null, myProfile: null }, 'calendar');
+    expect(r).toMatchObject({ ok: false, error: { kind: 'failed' } });
+    expect(tokens.hasToken('calendar')).toBe(false);
+    expect(gis.revoked).toContain('tok-work');
+  });
+
+  it('P5: a popup still open when the session is disconnected is rejected and its token dropped', async () => {
+    const { tokens, backend } = setup();
+    // Hold the GIS answer until after the disconnect.
+    let answer: (() => void) | null = null;
+    gis.initTokenClient = (cfg: GisTokenClientConfig) => ({
+      requestAccessToken: () => { answer = () => cfg.callback({ access_token: 'tok-asha-cal', expires_in: 3600, scope: `openid email ${CAL}` }); },
+    });
+    const pending = requestGrant(backend, ctx, 'calendar');
+    await tokens.disconnect();
+    answer!();
+    const r = await pending;
+    expect(r.ok).toBe(false);
+    expect(tokens.hasToken('calendar')).toBe(false);
+    expect(gis.revoked).toContain('tok-asha-cal');
+  });
+
+  it('P5b: the Firebase session changed while the popup was open → refused even for the right Google account', async () => {
+    const { tokens, backend, auth } = setup();
+    let answer: (() => void) | null = null;
+    gis.initTokenClient = (cfg: GisTokenClientConfig) => ({
+      requestAccessToken: () => { answer = () => cfg.callback({ access_token: 'tok-asha-cal', expires_in: 3600, scope: `openid email ${CAL}` }); },
+    });
+    const pending = requestGrant(backend, ctx, 'calendar');
+    auth.session = { uid: 'uid-ben', email: 'ben@example.com', role: 'B', authTime: 2 };
+    answer!();
+    const r = await pending;
+    expect(r).toMatchObject({ ok: false, error: { kind: 'failed' } });
+    expect(tokens.hasToken('calendar')).toBe(false);
   });
 });

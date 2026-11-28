@@ -80,8 +80,8 @@ function InlineCreate({ placeholder, buttonLabel, onCreate, onCancel }: { placeh
         autoFocus
         style={{ flex: 1 }}
       />
-      <Button onClick={submit} loading={busy} disabled={!name.trim()} mih={36}>{buttonLabel}</Button>
-      <Button variant="subtle" color="gray" onClick={onCancel} mih={36}>Cancel</Button>
+      <Button onClick={submit} loading={busy} disabled={!name.trim()} mih={44}>{buttonLabel}</Button>
+      <Button variant="subtle" color="gray" onClick={onCancel} mih={44}>Cancel</Button>
     </Group>
   );
 }
@@ -141,7 +141,11 @@ export function CategoryPicker({ value, onChange, disabled, onOpenChange }: Cate
   }
 
   return (
-    <Stack gap={4}>
+    <Stack
+      gap={4}
+      // Escape anywhere in the picker (list or the Done button) closes the list only, never the editor.
+      onKeyDown={(e) => { if (open && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); } }}
+    >
       <Group justify="space-between" wrap="nowrap" gap="xs">
         <Stack gap={0} style={{ minWidth: 0 }}>
           <Text size="sm" fw={500} id={`${groupId}-label`}>Category</Text>
@@ -155,8 +159,6 @@ export function CategoryPicker({ value, onChange, disabled, onOpenChange }: Cate
         <Stack
           gap={0}
           role="radiogroup"
-          // Escape closes the list only (never the whole editor).
-          onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); } }}
           aria-labelledby={`${groupId}-label`}
           p={4}
           style={{ border: `1px solid ${v('border')}`, borderRadius: 8, maxHeight: 360, overflowY: 'auto' }}
@@ -189,7 +191,7 @@ export function CategoryPicker({ value, onChange, disabled, onOpenChange }: Cate
               ) : (
                 <UnstyledButton
                   onClick={() => setCreating(category.id)}
-                  mih={36}
+                  mih={44}
                   pl={32}
                   style={{ display: 'flex', alignItems: 'center', gap: 6, color: v('text-muted'), fontSize: 13, width: '100%' }}
                   aria-label={`New sub-category in ${category.name}`}

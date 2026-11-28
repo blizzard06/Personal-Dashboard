@@ -240,6 +240,14 @@ export function buildHealthRows(input: HealthInput): HealthRow[] {
     else if (d.findings.length > 0) {
       const lines = d.findings.map((f) => `${f.label}: ${f.problems.join('; ')}`).join('. ');
       rows.push({ id, title, who: myRole, state: 'red', detail: lines, fix: { text: `In Google Drive, open each item → Share. Set "General access" to "Restricted" and remove everyone except ${partnerName} (Viewer).`, link: { href: LINKS.drive, label: 'Open Google Drive' } }, action: 'recheck' });
+    } else if ((d.notShared?.length ?? 0) > 0) {
+      const ns = d.notShared ?? [];
+      rows.push({
+        id, title, who: myRole, state: 'amber',
+        detail: `${ns.join(' and ')} ${ns.length === 1 ? "isn't" : "aren't"} shared with ${partnerName} yet, so ${partnerName} can't open what's in ${ns.length === 1 ? 'it' : 'them'}.`,
+        fix: { text: `Tap Check again to share ${ns.length === 1 ? 'it' : 'them'} with ${partnerName} (Viewer). Or in Google Drive, open it → Share → add ${partnerName} as Viewer.`, link: { href: LINKS.drive, label: 'Open Google Drive' } },
+        action: 'recheck',
+      });
     } else if ((d.unchecked?.length ?? 0) > 0 || (d.linkOnly?.length ?? 0) > 0) {
       // Never green for what couldn't be checked.
       const parts: string[] = [];
@@ -294,6 +302,20 @@ export function buildHealthRows(input: HealthInput): HealthRow[] {
   }
 
   return rows;
+}
+
+/** A row's problem as a short phrase for the summary line ("no backup this month"), never its pass-title. */
+export function problemOf(row: HealthRow, partnerName: string): string {
+  switch (row.id) {
+    case 'last-export': return 'no backup this month';
+    case 'test-popup-me': return "your phone's pop-ups haven't been confirmed recently";
+    case 'test-popup-partner': return `${partnerName}'s phone pop-ups haven't been confirmed recently`;
+    case 'inactive': return "Inactive Account Manager isn't set up yet";
+    case 'shares': return "the calendar shares aren't accepted yet";
+    case 'partner-setup': return `${partnerName}'s setup isn't finished`;
+    case 'drive-permissions': return "some Drive sharing needs a look";
+    default: return `check “${row.title}”`;
+  }
 }
 
 export function countRed(rows: HealthRow[]): number {

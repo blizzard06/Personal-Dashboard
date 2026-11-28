@@ -19,6 +19,7 @@ import {
 import { CalendarProvider } from './useCalendar';
 import { DriveHealthProvider } from './useDriveHealth';
 import { googleSignals } from './signals';
+import { localDataFlags } from '../services/localDataFlags';
 
 export interface BackendProviderProps {
   /** Use this backend (tests, stories). When omitted, `create` builds one. */
@@ -134,6 +135,8 @@ function initialData(): DataState {
   };
 }
 const toError = (e: unknown) => (e instanceof Error ? e : new Error(String(e)));
+/** Firestore 'permission-denied' (also the StoreError code). */
+export const isPermissionDenied = (e: unknown) => typeof e === 'object' && e != null && (e as { code?: unknown }).code === 'permission-denied';
 
 function DataProvider({ children }: { children: ReactNode }) {
   const backend = useBackendInternal();
@@ -156,7 +159,16 @@ function DataProvider({ children }: { children: ReactNode }) {
     };
     guard(() => s.watchProfiles(
       (p) => setData((d) => ({ ...d, profiles: { data: p, loading: false, error: null } })),
-      (e) => setData((d) => ({ ...d, profiles: { ...d.profiles, loading: false, error: e } })),
+      (e) => {
+        setData((d) => ({ ...d, profiles: { ...d.profiles, loading: false, error: e } }));
+        // Profiles need only a valid member session, so a refusal here means this session was
+        // revoked ("Sign out other devices" on the other device). Sign out properly: that drops
+        // the Google tokens and wipes the offline cache, instead of leaving them usable here.
+        if (backend.mode === 'live' && isPermissionDenied(e)) {
+          localDataFlags.setSignedOutReason('revoked');
+          backend.auth.signOut().catch((err: unknown) => console.warn('Sign-out after revocation failed:', err));
+        }
+      },
     ), 'profiles');
     guard(() => s.watchHousehold(
       (h) => setData((d) => ({ ...d, household: { data: h, loading: false, error: null } })),

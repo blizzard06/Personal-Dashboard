@@ -120,8 +120,16 @@ export const theme: MantineThemeOverride = createTheme({
     Card: { defaultProps: { withBorder: true, shadow: 'none', padding: 'md' } },
     Button: { defaultProps: { radius: 'md' } },
     Modal: { defaultProps: { radius: 'md', centered: true } },
-    // ≥44 px targets: every segmented choice is at least 44 px tall (label 40 + root padding).
-    SegmentedControl: { defaultProps: { size: 'md' }, styles: { label: { minHeight: 40, display: 'flex', alignItems: 'center', justifyContent: 'center' } } },
+    // ≥44 px targets: every segmented choice's own label (the tappable part) is 44 px tall. Size 'sm'
+    // text keeps four choices on one row down to 320 px.
+    SegmentedControl: { defaultProps: { size: 'sm' }, styles: { label: { minHeight: 44, display: 'flex', alignItems: 'center', justifyContent: 'center', paddingInline: 8 } } },
+    // Text inputs, selects and date/time pickers: 44 px tall, 16 px text (no iOS zoom on focus).
+    Input: { vars: () => ({ wrapper: { '--input-height': '44px', '--input-fz': '16px' } }) },
+    // One label style for every field (size sm, weight 500), whatever size the input is.
+    InputWrapper: { vars: () => ({ label: { '--input-label-size': 'var(--mantine-font-size-sm)' } }), styles: { label: { fontWeight: 500 } } },
+    Accordion: { styles: { control: { minHeight: 44 } } },
+    // Toasts: the close button is a 44 px target too.
+    Notification: { defaultProps: { closeButtonProps: { size: 44, 'aria-label': 'Close' } } },
   },
   other: { desktopBreakpointPx: 900, touchTargetPx: 44 },
 });

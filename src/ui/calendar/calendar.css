@@ -21,6 +21,7 @@
 .duo-grid-daynum { font-size: 13px; font-weight: 600; color: var(--duo-text); padding: 2px 8px; border-radius: 999px; }
 .duo-grid-daynum[data-today] { background: var(--duo-accent); color: var(--duo-on-person); }
 .duo-grid-day[data-selected] .duo-grid-dayhead { outline: 1px solid var(--duo-border); }
+.duo-grid-day[data-unloaded] { background: repeating-linear-gradient(135deg, transparent 0 8px, var(--duo-surface-muted) 8px 9px); }
 .duo-grid-items { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 
 .duo-grid-item {
@@ -45,3 +46,6 @@
 .duo-grid-more { font-size: 12px; color: var(--duo-accent); padding: 2px 6px; border-radius: 6px; min-height: 24px; }
 .duo-grid-more:hover { background: var(--duo-surface-muted); }
 .duo-grid-item:focus-visible, .duo-grid-dayhead:focus-visible, .duo-grid-more:focus-visible { outline: 2px solid var(--duo-focus); outline-offset: 1px; }
+
+/* Calendar scope (Ours / names / Everything): one row down to 320 px. */
+.duo-filter-chips .mantine-SegmentedControl-label { font-size: clamp(12px, 3.6vw, 14px); padding-inline: 4px; }

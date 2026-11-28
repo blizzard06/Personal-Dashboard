@@ -40,4 +40,17 @@ describe('scanDrivePermissions', () => {
     const d = drive({ folder: new GoogleApiError(401, 'Invalid Credentials', 'authError') });
     await expect(scanDrivePermissions({ ...base, drive: d, files: [] })).rejects.toMatchObject({ kind: 'auth' });
   });
+
+  it('NEW-5: flags my folders the partner is not on yet, and shares them when asked', async () => {
+    const d = drive({ folder: [me], ids: [me] });
+    const r = await scanDrivePermissions({ ...base, drive: d, files: [] });
+    expect(r.notShared).toEqual(['Your documents folder', 'Your IDs folder']);
+    expect(d.shareWithReader).not.toHaveBeenCalled();
+    const shared = await scanDrivePermissions({ ...base, drive: d, files: [], shareMissing: true });
+    expect(shared.notShared).toEqual([]);
+    expect(d.shareWithReader).toHaveBeenCalledWith('folder', 'ben@example.com');
+    expect(d.shareWithReader).toHaveBeenCalledWith('ids', 'ben@example.com');
+    // No partner address yet: nothing to compare with, nothing flagged.
+    expect((await scanDrivePermissions({ ...base, partnerEmail: null, drive: d, files: [] })).notShared).toEqual([]);
+  });
 });

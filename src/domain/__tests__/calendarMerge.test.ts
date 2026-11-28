@@ -285,7 +285,8 @@ describe('groupByDay', () => {
     const days = groupByDay(rows, 'Europe/London');
     expect(days.map((d) => d.date)).toEqual(['2026-12-01', '2026-12-02', '2026-12-03']);
     expect(days[1]?.events.map((m) => m.event.id)).toEqual(['trip', 'meet', 'late']);
-    expect(days[2]?.events.map((m) => m.event.id)).toEqual(['trip']);
+    // The 23:30–00:30 event touches the 3rd too.
+    expect(days[2]?.events.map((m) => m.event.id)).toEqual(['trip', 'late']);
     // In Tokyo the 23:30Z event falls on the 3rd.
     const tokyo = groupByDay(rows, 'Asia/Tokyo');
     expect(tokyo.find((d) => d.date === '2026-12-03')?.events.map((m) => m.event.id)).toEqual(['trip', 'late']);

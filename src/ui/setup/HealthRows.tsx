@@ -62,7 +62,7 @@ function Row({ row, onAction, busy }: { row: HealthRow; onAction: (row: HealthRo
                 <Stack gap={4} pb={4}>
                   <Text size="sm">{row.fix.text}</Text>
                   {row.fix.link ? (
-                    <Anchor href={row.fix.link.href} target="_blank" rel="noopener noreferrer" size="sm">{row.fix.link.label}</Anchor>
+                    <Anchor href={row.fix.link.href} target="_blank" rel="noopener noreferrer" size="sm" className="duo-tap-link">{row.fix.link.label}</Anchor>
                   ) : null}
                 </Stack>
               </Collapse>

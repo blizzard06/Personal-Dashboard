@@ -66,7 +66,7 @@ export function DriveHealthProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     setDrive((d) => ({ ...d, status: 'loading' }));
     void scanDrivePermissions({
-      drive: backend.drive, folderId, files, myEmail: session?.email ?? me?.email ?? '', partnerEmail: partner?.email ?? null, linkOnly,
+      drive: backend.drive, folderId, files, myEmail: session?.email ?? me?.email ?? '', partnerEmail: partner?.email ?? null, linkOnly, shareMissing: true,
     }).then(
       (r) => { if (!cancelled) setDrive(r); },
       (e: unknown) => {

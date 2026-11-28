@@ -121,25 +121,37 @@ const sourceFor = (role: Role): CalendarSource => (role === 'A' ? 'deadlinesA' :
 
 /**
  * A Deadlines calendar id is written by its owner but used by BOTH reconcilers (they insert into
- * it and delete hdKind=deadline events from it). Refuse ids that point at someone's primary,
- * extra or the Ours calendar (e.g. a partner setting theirs to my primary): that person's alerts
- * then wait as if not set up, and nothing is deleted there.
+ * it and delete hdKind=deadline events from it). Each device trusts the id its OWN person wrote
+ * (the setup picker only offers calendars they own); it is refused only when it points at that
+ * person's own primary / extra calendars or Ours (their own misconfiguration). The OTHER person's
+ * id is refused when it points at my primary, extra or Deadlines calendar, or Ours (e.g. a
+ * partner setting theirs to my primary or my Deadlines calendar): their alerts then wait as if not
+ * set up on this device, and nothing is deleted there. So the partner's profile can never switch
+ * off my own reconciliation.
  */
-export function safeDeadlineIds(profiles: Partial<Record<Role, UserProfile>>, household: Household | null): Partial<Record<Role, UserProfile>> {
-  const taken = new Set<string>();
-  for (const r of ROLES) {
-    const p = profiles[r];
-    if (!p) continue;
-    for (const id of [p.email, p.primaryCalendarId, ...(p.extraCalendarIds ?? [])]) if (id) taken.add(id.toLowerCase());
-  }
-  if (household?.oursCalendarId) taken.add(household.oursCalendarId.toLowerCase());
+export function safeDeadlineIds(
+  profiles: Partial<Record<Role, UserProfile>>,
+  household: Household | null,
+  me: Role,
+): Partial<Record<Role, UserProfile>> {
+  const idsOf = (p: UserProfile | undefined, withDeadlines: boolean) => {
+    const out = new Set<string>();
+    if (!p) return out;
+    for (const id of [p.email, p.primaryCalendarId, ...(p.extraCalendarIds ?? []), withDeadlines ? p.deadlinesCalendarId : null]) {
+      if (id) out.add(id.toLowerCase());
+    }
+    return out;
+  };
+  const ours = household?.oursCalendarId?.toLowerCase() ?? null;
+  const partner: Role = me === 'A' ? 'B' : 'A';
   const out: Partial<Record<Role, UserProfile>> = { ...profiles };
-  const other = (r: Role) => profiles[r === 'A' ? 'B' : 'A']?.deadlinesCalendarId?.toLowerCase() ?? null;
-  for (const r of ROLES) {
+  const refuse = (r: Role, taken: Set<string>) => {
     const p = profiles[r];
     const id = p?.deadlinesCalendarId?.toLowerCase();
-    if (p && id && (taken.has(id) || id === other(r))) out[r] = { ...p, deadlinesCalendarId: null };
-  }
+    if (p && id && (taken.has(id) || id === ours)) out[r] = { ...p, deadlinesCalendarId: null };
+  };
+  refuse(me, idsOf(profiles[me], false));
+  refuse(partner, idsOf(profiles[me], true));
   return out;
 }
 
@@ -246,7 +258,7 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
       writes = 0;
     }
     const household = deps.getHousehold();
-    const profiles = safeDeadlineIds(deps.getProfiles(), household);
+    const profiles = safeDeadlineIds(deps.getProfiles(), household, me);
     const appUrl = deps.appUrl;
     const tasksById = new Map(tasks.map((t) => [t.id, t] as const));
     const roleOfCalendar = new Map<string, Role>();

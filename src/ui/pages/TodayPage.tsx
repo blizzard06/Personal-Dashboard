@@ -110,7 +110,7 @@ export function TodayPage() {
           <SectionTitle icon={<IconCalendarEvent size={18} aria-hidden="true" color={v('text-muted')} />} count={cal.needsToken ? undefined : todaysEvents.length}>
             Today’s events
           </SectionTitle>
-          <Anchor component={Link} to="/calendar" size="sm">Open calendar</Anchor>
+          <Anchor component={Link} to="/calendar" size="sm" className="duo-tap-link" px={4}>Open calendar</Anchor>
         </Group>
         {cal.needsToken ? (
           <LoadCalendarPlaceholder compact connect={cal.connect} />
@@ -129,7 +129,7 @@ export function TodayPage() {
           </Group>
         ) : (
           <Stack gap={2}>
-            {(allEvents ? todaysEvents : todaysEvents.slice(0, EVENTS_CAP)).map((m) => <EventRow key={m.key} merged={m} timeZone={cal.timeZone} onOpen={openEvent} />)}
+            {(allEvents ? todaysEvents : todaysEvents.slice(0, EVENTS_CAP)).map((m) => <EventRow key={m.key} merged={m} timeZone={cal.timeZone} onOpen={openEvent} day={today} />)}
             {todaysEvents.length > EVENTS_CAP ? (
               <Button variant="subtle" size="sm" mih={44} onClick={() => setAllEvents((a) => !a)} style={{ alignSelf: 'flex-start' }}>
                 {allEvents ? 'Show fewer' : `Show all ${todaysEvents.length}`}
