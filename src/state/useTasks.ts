@@ -89,7 +89,7 @@ export function useTasks(): UseTasks {
       const before = { status: task.status, completedAt: task.completedAt, completedBy: task.completedBy };
       await store.updateTask(task.id, tickPatch(done, role, new Date()));
       if (opts?.undo !== false) {
-        showUndoToast({ message: done ? 'Marked done' : 'Reopened', onUndo: () => store.updateTask(task.id, before) });
+        showUndoToast({ message: done ? `Marked “${task.title}” done` : `Reopened “${task.title}”`, onUndo: () => store.updateTask(task.id, before) });
       }
     },
     [role, store],
@@ -98,7 +98,7 @@ export function useTasks(): UseTasks {
   const remove = useCallback(
     async (task: Task, opts?: { undo?: boolean }) => {
       await store.softDeleteTask(task.id);
-      if (opts?.undo !== false) showUndoToast({ message: 'To-do deleted', onUndo: () => store.restoreTask(task.id) });
+      if (opts?.undo !== false) showUndoToast({ message: `Deleted “${task.title}”`, onUndo: () => store.restoreTask(task.id) });
     },
     [store],
   );

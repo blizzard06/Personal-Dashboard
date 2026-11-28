@@ -167,6 +167,14 @@ describe('buildHealthRows', () => {
     const rows = buildHealthRows(input({ drive: { status: 'ok', findings: [{ fileId: 'f', label: '"Passport"', problems: ['Anyone with the link can open it'] }], checkedCount: 2, error: null } }));
     expect(state(rows, 'drive-permissions')).toBe('red');
     expect(rows.find((r) => r.id === 'drive-permissions')?.detail).toContain('Anyone with the link');
+    // What couldn't be checked is amber, never green.
+    const linkOnly = buildHealthRows(input({ drive: { status: 'ok', findings: [], checkedCount: 2, error: null, linkOnly: ['"Passport"'] } }));
+    expect(state(linkOnly, 'drive-permissions')).toBe('amber');
+    expect(linkOnly.find((r) => r.id === 'drive-permissions')?.detail).toMatch(/added by link/);
+    const unchecked = buildHealthRows(input({ drive: { status: 'ok', findings: [], checkedCount: 1, error: null, unchecked: ['"Lease"'] } }));
+    expect(state(unchecked, 'drive-permissions')).toBe('amber');
+    const notUsed = buildHealthRows(input({ drive: { status: 'not-used', findings: [], checkedCount: 0, error: null, linkOnly: ['"Licence"'] } }));
+    expect(state(notUsed, 'drive-permissions')).toBe('amber');
   });
 
   it('waiting for the partner is not red', () => {

@@ -140,9 +140,19 @@ export function createDemoStore(rt: DemoStoreRuntime): DataStore {
         .slice(0, 50),
     )),
 
-    createTask: (input) => write(['tasks'], (s, me) => {
+    createTask: (input) => write(['tasks', 'documents'], (s, me) => {
       const task = buildTask(input, me, now(), s.tasks);
-      putTask(s, me, null, task);
+      // Same batch as live: a renewal to-do is created together with its document's link to it.
+      const documentsBefore = s.documents;
+      if (task.sourceDocId != null) {
+        s.documents = s.documents.map((d) => (d.id === task.sourceDocId ? { ...d, renewalTaskId: task.id, updatedAt: task.createdAt } : d));
+      }
+      try {
+        putTask(s, me, null, task);
+      } catch (e) {
+        s.documents = documentsBefore;
+        throw e;
+      }
       return task;
     }),
 

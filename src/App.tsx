@@ -6,7 +6,7 @@
  * Deep links: /todos?task=<id> opens that task (alert descriptions link here).
  */
 import { Center, Loader } from '@mantine/core';
-import { lazy, Suspense, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useSession } from './state/useSession';
 import { EditorsProvider } from './state/editors';
@@ -75,8 +75,27 @@ function PrivateRoute() {
   return <PrivatePage />;
 }
 
+const PAGE_TITLES: Record<string, string> = {
+  [ROUTES.today]: 'Today', [ROUTES.calendar]: 'Calendar', [ROUTES.todos]: 'To-dos', [ROUTES.docs]: 'Docs',
+  [ROUTES.setup]: 'Setup & Health', [ROUTES.settings]: 'Settings', [ROUTES.signIn]: 'Sign in', [ROUTES.private]: 'Private',
+};
+
+/** "<Page> · Duo" per route, so history, the task switcher and screen readers can tell pages apart. */
+export function titleForPath(pathname: string): string {
+  const page = PAGE_TITLES[pathname] ?? 'Page not found';
+  return `${page} · Duo`;
+}
+
+function RouteTitle() {
+  const { pathname } = useLocation();
+  useEffect(() => { document.title = titleForPath(pathname); }, [pathname]);
+  return null;
+}
+
 export function App() {
   return (
+    <>
+    <RouteTitle />
     <Routes>
       <Route path={ROUTES.signIn} element={<SignInRoute />} />
       <Route path={ROUTES.private} element={<PrivateRoute />} />
@@ -98,5 +117,6 @@ export function App() {
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>
+    </>
   );
 }

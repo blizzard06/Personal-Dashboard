@@ -22,9 +22,14 @@ export type ConnectResult = { ok: true } | { ok: false; error: ConnectError };
 
 export interface GrantContext { sessionEmail: string | null; myProfile: UserProfile | null }
 
-export function requestGrant(backend: Backend, ctx: GrantContext, set: GoogleScopeSet): Promise<ConnectResult> {
+export interface GrantOptions {
+  /** Ask for these scope sets in the same popup (one popup per tap), e.g. Drive + Calendar on an upload with an expiry date. */
+  alsoFor?: GoogleScopeSet[];
+}
+
+export function requestGrant(backend: Backend, ctx: GrantContext, set: GoogleScopeSet, opts: GrantOptions = {}): Promise<ConnectResult> {
   // MUST be the first statement: GIS needs the popup opened inside the user gesture.
-  const tokenPromise = backend.tokens.getToken(set, { interactive: true });
+  const tokenPromise = backend.tokens.getToken(set, opts.alsoFor?.length ? { interactive: true, alsoFor: opts.alsoFor } : { interactive: true });
   return (async (): Promise<ConnectResult> => {
     let token: string;
     try {
@@ -58,7 +63,8 @@ export function requestGrant(backend: Backend, ctx: GrantContext, set: GoogleSco
     }
     // Right account: only now does the token become visible (hasToken, onChange → reconciler etc.).
     backend.tokens.confirm(token);
-    const missing = missingScopes(set, backend.tokens.scopesOf(token));
+    const granted = backend.tokens.scopesOf(token);
+    const missing = [...new Set([set, ...(opts.alsoFor ?? [])])].flatMap((s) => (backend.tokens.hasToken(s) && s !== set ? [] : missingScopes(s, granted)));
     if (missing.length > 0) {
       googleSignals.setProblem({ kind: 'scope', set, missing });
       return { ok: false, error: { kind: 'scope-missing', missing, message: 'Some permissions were not granted. Tap Reconnect Google and tick every box.' } };

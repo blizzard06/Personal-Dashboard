@@ -20,6 +20,8 @@ export interface CategoryPickerProps {
   onChange: (id: string | null) => void;
   /** Read-only (partner's list): shows the breadcrumb only. */
   disabled?: boolean;
+  /** Tells the editor when the list is open (Escape then closes the list, not the sheet). */
+  onOpenChange?: (open: boolean) => void;
 }
 
 function label(c: Pick<Category, 'name' | 'emoji'>): string {
@@ -84,10 +86,15 @@ function InlineCreate({ placeholder, buttonLabel, onCreate, onCancel }: { placeh
   );
 }
 
-export function CategoryPicker({ value, onChange, disabled }: CategoryPickerProps) {
+export function CategoryPicker({ value, onChange, disabled, onOpenChange }: CategoryPickerProps) {
   const { tree, categories, byId, breadcrumbFor, partsFor, create } = useCategories();
   const toast = useToast();
-  const [open, setOpen] = useState(false);
+  const [open, setOpenState] = useState(false);
+  const setOpen = (next: boolean | ((o: boolean) => boolean)) => setOpenState((o) => {
+    const n = typeof next === 'function' ? next(o) : next;
+    if (n !== o) onOpenChange?.(n);
+    return n;
+  });
   /** Parent id for the inline "New sub-category" form, 'top' for "New category", null = closed. */
   const [creating, setCreating] = useState<string | 'top' | null>(null);
   const groupId = useId();
@@ -148,6 +155,8 @@ export function CategoryPicker({ value, onChange, disabled }: CategoryPickerProp
         <Stack
           gap={0}
           role="radiogroup"
+          // Escape closes the list only (never the whole editor).
+          onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); } }}
           aria-labelledby={`${groupId}-label`}
           p={4}
           style={{ border: `1px solid ${v('border')}`, borderRadius: 8, maxHeight: 360, overflowY: 'auto' }}

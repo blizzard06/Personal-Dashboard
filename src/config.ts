@@ -15,8 +15,16 @@ export interface AppConfig {
   firebase: FirebaseWebConfig | null;
   /** OAuth web client ID for the GIS token client; null when unset. */
   googleClientId: string | null;
-  /** The two allowlisted emails, lower-cased, A first then B. May be empty in demo mode. */
+  /**
+   * The two allowlisted emails, lower-cased, A first then B. Only from VITE_ALLOWED_EMAILS in
+   * tests/dev parsing; production bundles never contain them (see allowedEmailHashes).
+   */
   allowedEmails: string[];
+  /**
+   * SHA-256 (hex) of each lower-cased allowlisted email, A first then B. Computed by vite.config
+   * at build time so the addresses themselves are never shipped in the public bundle.
+   */
+  allowedEmailHashes: string[];
   /** Public app URL without trailing slash; used in alert-event deep links. */
   appUrl: string;
 }
@@ -56,6 +64,7 @@ export function parseConfig(env: EnvLike, fallbackOrigin = ''): AppConfig {
     firebase: firebaseComplete ? fb : null,
     googleClientId: str(env, 'VITE_GOOGLE_CLIENT_ID') || null,
     allowedEmails: parseEmailList(str(env, 'VITE_ALLOWED_EMAILS')),
+    allowedEmailHashes: str(env, 'VITE_ALLOWED_EMAIL_HASHES').split(/[\s,]+/).map((h) => h.trim().toLowerCase()).filter((h) => /^[0-9a-f]{64}$/.test(h)),
     appUrl,
   };
 }
@@ -70,6 +79,20 @@ export function roleForEmail(email: string | null | undefined, allowedEmails: st
   return i === 0 ? 'A' : i === 1 ? 'B' : null;
 }
 
+/** SHA-256 hex of the lower-cased, trimmed email (same as vite.config's build-time hashes). */
+export async function hashEmail(email: string): Promise<string> {
+  const bytes = new TextEncoder().encode(email.trim().toLowerCase());
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Role by position in the hashed allowlist (index 0 → 'A', 1 → 'B'); null when not allowed. */
+export async function roleForEmailHash(email: string | null | undefined, hashes: string[]): Promise<Role | null> {
+  if (!email || hashes.length === 0) return null;
+  const i = hashes.indexOf(await hashEmail(email));
+  return i === 0 ? 'A' : i === 1 ? 'B' : null;
+}
+
 function currentOrigin(): string {
   try {
     return typeof window !== 'undefined' ? window.location.origin : '';
@@ -78,5 +101,20 @@ function currentOrigin(): string {
   }
 }
 
-/** The app's configuration, parsed once from import.meta.env. */
-export const config: AppConfig = parseConfig(import.meta.env as unknown as EnvLike, currentOrigin());
+/**
+ * Only these keys are read, each by name: Vite then inlines just these values (referencing the
+ * whole import.meta.env object would ship EVERY VITE_ variable, e.g. the plain allowlisted emails).
+ */
+const ENV: EnvLike = {
+  VITE_DEMO: import.meta.env.VITE_DEMO,
+  VITE_FIREBASE_API_KEY: import.meta.env.VITE_FIREBASE_API_KEY,
+  VITE_FIREBASE_AUTH_DOMAIN: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  VITE_FIREBASE_PROJECT_ID: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  VITE_FIREBASE_APP_ID: import.meta.env.VITE_FIREBASE_APP_ID,
+  VITE_GOOGLE_CLIENT_ID: import.meta.env.VITE_GOOGLE_CLIENT_ID,
+  VITE_APP_URL: import.meta.env.VITE_APP_URL,
+  VITE_ALLOWED_EMAIL_HASHES: import.meta.env.VITE_ALLOWED_EMAIL_HASHES,
+};
+
+/** The app's configuration, parsed once from the build's environment. */
+export const config: AppConfig = parseConfig(ENV, currentOrigin());

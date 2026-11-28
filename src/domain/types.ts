@@ -58,4 +58,10 @@ export interface CalEvent {   // normalised Google event, held in memory only
   hdKind: 'deadline' | null; hdTaskId: string | null; hdFor: Role | null;
   selfResponse: 'accepted' | 'declined' | 'tentative' | 'needsAction' | null;
 }
-export interface MergedEvent { key: string; event: CalEvent; people: Role[]; inOurs: boolean; seriesShared: boolean }
+export interface MergedEvent {
+  key: string; event: CalEvent; people: Role[]; inOurs: boolean; seriesShared: boolean;
+  /** Every deduped copy (the viewer acts on THEIR copy: share / edit / delete). */
+  copies?: CalEvent[];
+  /** Roles whose own personal copy has the effective showOnShared flag '1'. */
+  flaggedBy?: Role[];
+}

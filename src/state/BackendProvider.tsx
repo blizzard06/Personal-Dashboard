@@ -7,13 +7,17 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, type Rea
 import { Button, Center, Loader, Stack, Text, Title } from '@mantine/core';
 import type { Backend, Session, SnapshotMeta } from '../services/backend';
 import { createBackend as defaultCreateBackend } from '../services/createBackend';
-import { createReconciler, type Reconciler, type ReconcileReport } from '../services/reconciler';
+import { createReconciler, type Reconciler, type ReconcileLogEntry, type ReconcileReport } from '../services/reconciler';
+
+/** How many of this session's alert changes Setup & Health can show. */
+const RECENT_LOG_MAX = 30;
 import { config } from '../config';
 import { RECONCILE_DEBOUNCE_MS } from '../domain/defaults';
 import {
   BackendContext, DataContext, ReconcilerContext, SessionContext, type DataState, type Live, type ReconcilerState, type SessionState,
 } from './contexts';
 import { CalendarProvider } from './useCalendar';
+import { DriveHealthProvider } from './useDriveHealth';
 import { googleSignals } from './signals';
 
 export interface BackendProviderProps {
@@ -49,7 +53,9 @@ export function BackendProvider({ backend, create = defaultCreateBackend, childr
       <SessionProvider>
         <DataProvider>
           <ReconcilerProvider>
-            <CalendarProvider>{children}</CalendarProvider>
+            <CalendarProvider>
+              <DriveHealthProvider>{children}</DriveHealthProvider>
+            </CalendarProvider>
           </ReconcilerProvider>
         </DataProvider>
       </SessionProvider>
@@ -184,6 +190,7 @@ function ReconcilerProvider({ children }: { children: ReactNode }) {
   const roleRef = useRef(role);
   roleRef.current = role;
   const [lastReport, setLastReport] = useState<ReconcileReport | null>(null);
+  const [recentLog, setRecentLog] = useState<ReconcileLogEntry[]>([]);
   const [running, setRunning] = useState(false);
 
   const reconciler = useMemo((): Reconciler | null => {
@@ -214,7 +221,10 @@ function ReconcilerProvider({ children }: { children: ReactNode }) {
     setRunning(true);
     reconciler
       .run(d.tasks.data, { manual: opts?.manual === true })
-      .then((r) => setLastReport(r))
+      .then((r) => {
+        setLastReport(r);
+        if (r.log?.length) setRecentLog((cur) => [...[...r.log!].reverse(), ...cur].slice(0, RECENT_LOG_MAX));
+      })
       .catch((e: unknown) => {
         if (!googleSignals.report(e, 'calendar')) console.warn('Reconciler run failed:', e);
       })
@@ -239,6 +249,6 @@ function ReconcilerProvider({ children }: { children: ReactNode }) {
     [backend, runNow],
   );
 
-  const value = useMemo<ReconcilerState>(() => ({ lastReport, running, runNow }), [lastReport, running, runNow]);
+  const value = useMemo<ReconcilerState>(() => ({ lastReport, running, runNow, recentLog }), [lastReport, running, runNow, recentLog]);
   return <ReconcilerContext.Provider value={value}>{children}</ReconcilerContext.Provider>;
 }

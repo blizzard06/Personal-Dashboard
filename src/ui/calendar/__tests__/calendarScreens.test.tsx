@@ -156,8 +156,8 @@ describe('EventSheet', () => {
     const ev = calEvent({ id: 'inst1', recurringEventId: 'series1', summary: 'Yoga' });
     renderWithProviders(<EventSheet opened request={{ mode: 'view', merged: merged(ev) }} onClose={() => {}} />, { backend });
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Share with Ben' }));
-    expect(screen.getByText(/Stays on my calendar and shows in the dashboard’s Ours view only. Ben gets no reminder./)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Show in Ours…' }));
+    expect(screen.getByText(/Stays on Asha’s calendar; Ben sees it in Ours here but gets no reminder./)).toBeInTheDocument();
     const show = screen.getByRole('radio', { name: /Show it in Ours here/ });
     expect(show).toBeChecked();
     expect(screen.getByRole('radio', { name: /Move it to Ours/ })).toBeDisabled();
@@ -175,7 +175,7 @@ describe('EventSheet', () => {
     renderWithProviders(<EventSheet opened request={{ mode: 'share', event: calEvent({ id: 'solo' }) }} onClose={() => {}} />, { backend });
     const moveRadio = await screen.findByRole('radio', { name: /Move it to Ours/ });
     expect(moveRadio).toBeEnabled();
-    expect(screen.getByText('Shows in Google Calendar too. Both of us get reminders. Leaves my calendar.')).toBeInTheDocument();
+    expect(screen.getByText('Moves it to the Ours calendar in Google; you both get reminders.')).toBeInTheDocument();
     fireEvent.click(moveRadio);
     fireEvent.click(screen.getByRole('button', { name: 'Move to Ours' }));
     await waitFor(() => expect(move).toHaveBeenCalledWith('asha@example.com', 'solo', 'ours-cal'));

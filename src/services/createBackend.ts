@@ -7,8 +7,15 @@
 import type { Backend } from './backend';
 import { config as defaultConfig, type AppConfig } from '../config';
 
+/**
+ * Build-time constant (each env value is inlined by Vite): false in a live build, so the bundler
+ * drops the demo import below and the demo seed / fakes are never emitted or precached.
+ */
+const DEMO_BUILD = import.meta.env.VITE_DEMO === '1' || !(import.meta.env.VITE_FIREBASE_API_KEY && import.meta.env.VITE_FIREBASE_AUTH_DOMAIN
+  && import.meta.env.VITE_FIREBASE_PROJECT_ID && import.meta.env.VITE_FIREBASE_APP_ID);
+
 export async function createBackend(cfg: AppConfig = defaultConfig): Promise<Backend> {
-  if (cfg.isDemo) {
+  if (DEMO_BUILD && cfg.isDemo) {
     // Separate chunk: live builds never download the demo seed and fakes.
     const demo = await import('./demo/demoBackend');
     const b = demo.createDemoBackend({ settleSeedAlerts: { appUrl: cfg.appUrl } });

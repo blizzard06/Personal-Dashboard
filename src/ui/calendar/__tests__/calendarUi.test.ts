@@ -3,7 +3,7 @@ import { fakeTask } from '../../../test/fakeBackend';
 import { calEvent, merged } from './fixtures';
 import {
   agendaDays, buildEventInsertBody, buildEventPatch, calendarLabel, defaultEventForm, endsNextDay, eventTimeLabel, eventTitle,
-  flagTargets, formFromEvent, isLongTimedEvent, ownerBadges, tasksForView, toGridItems, validateEventForm, type EventForm,
+  flagTargets, formFromEvent, gridDates, gridRangeLabel, gridStep, isLongTimedEvent, ownerBadges, taskWhen, tasksForView, validateEventForm, type EventForm,
 } from '../calendarUi';
 
 const names = (r: 'A' | 'B') => (r === 'A' ? 'Asha' : 'Ben');
@@ -14,7 +14,8 @@ describe('labels', () => {
     expect(eventTimeLabel(calEvent(), zone)).toBe('09:00–10:00');
     expect(eventTimeLabel(calEvent(), 'America/New_York')).toBe('04:00–05:00');
     expect(eventTimeLabel(calEvent({ allDay: true, start: { date: '2026-11-28' }, end: { date: '2026-11-29' } }), zone)).toBe('All day');
-    expect(eventTimeLabel(calEvent({ allDay: true, start: { date: '2026-11-28' }, end: { date: '2026-12-01' } }), zone)).toBe('All day · until Mon 30 Nov');
+    expect(eventTimeLabel(calEvent({ allDay: true, start: { date: '2026-11-28' }, end: { date: '2026-12-01' } }), zone)).toBe('All day · 28–30 Nov');
+    expect(eventTimeLabel(calEvent({ allDay: true, start: { date: '2026-11-30' }, end: { date: '2026-12-03' } }), zone)).toBe('All day · 30 Nov–2 Dec');
     expect(eventTimeLabel(calEvent({ start: { dateTime: '2026-11-28T22:00:00Z' }, end: { dateTime: '2026-11-29T01:00:00Z' } }), zone)).toBe('22:00 – Sun 29 Nov 01:00');
   });
 
@@ -109,9 +110,31 @@ describe('task chips and agenda', () => {
     expect(days[0]?.items.map((i) => i.kind)).toEqual(['event', 'task']);
   });
 
-  it('maps rows and chips to schedule items in wall-clock time', () => {
-    const items = toGridItems([merged(calEvent())], [ours], zone);
-    expect(items[0]).toMatchObject({ start: '2026-11-28 09:00:00', end: '2026-11-28 10:00:00', color: 'terracotta', payload: { kind: 'event' } });
-    expect(items[1]).toMatchObject({ title: 'To-do: Pay rent', start: '2026-11-29 00:00:00', end: '2026-11-30 00:00:00', payload: { kind: 'task', key: 't1' } });
+  it('shows a multi-day event in full on its first visible day, then as "continues"', () => {
+    const trip = merged(calEvent({ id: 'trip', iCalUID: 'trip', allDay: true, start: { date: '2026-12-07' }, end: { date: '2026-12-10' } }));
+    const days = agendaDays([trip], [], zone, { from: '2026-12-08', to: '2026-12-31' });
+    expect(days.map((d) => d.date)).toEqual(['2026-12-08', '2026-12-09']);
+    expect(days.map((d) => (d.items[0] as { continued?: boolean }).continued ?? false)).toEqual([false, true]);
+  });
+
+  it('places a timed to-do at its due time converted to the viewer zone', () => {
+    const t = { dueDate: '2026-11-28' as const, dueTime: '17:00', timeZone: 'America/New_York' };
+    expect(taskWhen(t, 'Europe/London')).toEqual({ date: '2026-11-28', time: '22:00' });
+    expect(taskWhen({ ...t, dueTime: '21:00' }, 'Europe/London')).toEqual({ date: '2026-11-29', time: '02:00' });
+    expect(taskWhen({ ...t, dueTime: null }, 'Europe/London')).toEqual({ date: '2026-11-28', time: null });
+  });
+
+  it('grid dates, range labels (en-GB) and steps', () => {
+    expect(gridDates('week', '2026-11-28')).toEqual(['2026-11-28', '2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04']);
+    expect(gridRangeLabel('week', gridDates('week', '2026-11-23'))).toBe('23–29 Nov 2026');
+    expect(gridRangeLabel('week', gridDates('week', '2026-11-28'))).toBe('28 Nov – 4 Dec 2026');
+    expect(gridRangeLabel('week', gridDates('week', '2026-12-28'))).toBe('28 Dec 2026 – 3 Jan 2027');
+    const month = gridDates('month', '2026-11-28');
+    expect(month[0]).toBe('2026-10-26');
+    expect(month.length % 7).toBe(0);
+    expect(month.at(-1)).toBe('2026-12-06');
+    expect(gridRangeLabel('month', month)).toBe('November 2026');
+    expect(gridStep('month', '2026-11-28', 1)).toBe('2026-12-01');
+    expect(gridStep('week', '2026-11-28', -1)).toBe('2026-11-21');
   });
 });

@@ -12,9 +12,11 @@ export interface LoadCalendarPlaceholderProps {
   connect: () => Promise<ConnectResult>;
   /** Short line under the title. */
   detail?: string;
+  /** One-line row (Today) instead of the card. */
+  compact?: boolean;
 }
 
-export function LoadCalendarPlaceholder({ connect, detail }: LoadCalendarPlaceholderProps) {
+export function LoadCalendarPlaceholder({ connect, detail, compact = false }: LoadCalendarPlaceholderProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const onClick = () => {
@@ -28,6 +30,17 @@ export function LoadCalendarPlaceholder({ connect, detail }: LoadCalendarPlaceho
       else if (!r.ok) setError('The Google window was closed before it finished. Tap Load calendar to try again.');
     });
   };
+  if (compact) {
+    return (
+      <div role="region" aria-label="Calendar not loaded">
+        <Group justify="space-between" wrap="nowrap" gap="sm" mih={44}>
+          <Text size="sm" c="dimmed" style={{ minWidth: 0 }}>Your calendar isn’t loaded</Text>
+          <Button onClick={onClick} loading={busy} mih={44} variant="light" style={{ flex: 'none' }}>Load calendar</Button>
+        </Group>
+        {error ? <Text size="sm" c={v('danger')} mt={4} role="alert">{error}</Text> : null}
+      </div>
+    );
+  }
   return (
     <Paper p="md" radius="md" style={{ background: v('surface-muted') }} role="region" aria-label="Calendar not loaded">
       <Group justify="space-between" wrap="wrap" gap="sm">

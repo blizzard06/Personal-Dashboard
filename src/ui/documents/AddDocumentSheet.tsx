@@ -17,9 +17,11 @@ import { Alert, Button, FileInput, Group, SegmentedControl, Select, Stack, Text,
 import { IconAlertTriangle, IconCloudUpload, IconId, IconLink, IconLock, IconFileText } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { DocType, DocumentRecord, ISODate, Role } from '../../domain/types';
-import type { NewDocumentInput } from '../../services/backend';
+import type { DriveFileInfo, NewDocumentInput } from '../../services/backend';
 import { driveAppProperties, driveFileName, isIdentityType, leadDaysFor, renewalSync, validateVaultLink, type LinkCheck } from '../../domain/documents';
 import { useBackend } from '../../state/useBackend';
+import { useSession } from '../../state/useSession';
+import { startCalendarGestureIfNeeded } from '../../state/googleGrant';
 import { findDocumentsCategoryId } from '../../domain/categories';
 import { isValidISODate } from '../../domain/time';
 import { useDocuments } from '../../state/useDocuments';
@@ -27,7 +29,7 @@ import { useProfiles } from '../../state/useProfiles';
 import { useHousehold } from '../../state/useHousehold';
 import { useCategories } from '../../state/useCategories';
 import { useToast } from '../../state/useToast';
-import { ResponsiveSheet } from '../components/ResponsiveSheet';
+import { ResponsiveSheet, SheetFooter } from '../components/ResponsiveSheet';
 import { defaultTitle, docTypeOptions, looksLikeNumber } from './documentUi';
 import { useDriveUpload } from './useDriveUpload';
 import { UploadProgress } from './UploadProgress';
@@ -88,7 +90,8 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
   const docsRef = useRef(docs);
   docsRef.current = docs;
   const backend = useBackend();
-  const { myRole, partnerRole, nameOf, byRole } = useProfiles();
+  const { myRole, partnerRole, nameOf, byRole, me: myProfile } = useProfiles();
+  const { session } = useSession();
   const { effective: household } = useHousehold();
   const { categories } = useCategories();
   const toast = useToast();
@@ -101,6 +104,8 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
   const [saving, setSaving] = useState(false);
   const [pendingDoc, setPendingDoc] = useState<DocumentRecord | null>(null);
   const [lastFolder, setLastFolder] = useState<{ targetId: string; ids: boolean } | null>(null);
+  /** The file already in Drive for pendingDoc: Retry after a failed save must not upload it again. */
+  const uploadedRef = useRef<{ docId: string; info: DriveFileInfo } | null>(null);
 
   const me: Role = myRole ?? 'A';
   const partner: Role = partnerRole ?? (me === 'A' ? 'B' : 'A');
@@ -122,6 +127,7 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
     setSaving(false);
     setPendingDoc(null);
     setLastFolder(null);
+    uploadedRef.current = null;
     if (editing) {
       setErrors({});
       setPath(editing.location === 'drive' && editing.driveFileId ? (editing.isIdentity ? 'id-upload' : 'upload') : editing.isIdentity ? (editing.location === 'vault' ? 'id-vault' : 'id-link') : 'link');
@@ -188,12 +194,14 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
 
   async function finishUpload(doc: DocumentRecord, file: File, folder: { targetId: string; ids: boolean }, expiry: ISODate | null) {
     const holderName = doc.holder === 'both' ? 'Shared' : nameOf(doc.holder);
-    const info = await up.upload(file, {
+    const already = uploadedRef.current?.docId === doc.id ? uploadedRef.current.info : null;
+    const info = already ?? await up.upload(file, {
       folderId: folder.targetId,
       name: driveFileName(doc, holderName, new Date().getFullYear()),
       appProperties: driveAppProperties(doc),
     });
     if (!info) return false;
+    uploadedRef.current = { docId: doc.id, info };
     up.setPhase('saving');
     try {
       // The record is brand new, so it has no renewal to-do yet: apply the file + expiry, then
@@ -206,9 +214,14 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
         await backend.store.updateDocument(doc.id, { renewalTaskId: task.id });
       }
     } catch (e) {
-      toast.error(`The file is in Drive, but the dashboard couldn't save it: ${e instanceof Error ? e.message : ''}`);
+      up.setPhase('error', {
+        kind: 'failed',
+        title: "The file is in Drive, but the dashboard couldn't save it",
+        message: `${e instanceof Error ? e.message : 'Something went wrong.'} Tap Try again; the file won't be uploaded twice.`,
+      });
       return false;
     }
+    uploadedRef.current = null;
     up.setPhase('done');
     toast.show({ message: `Uploaded to your ${folder.ids ? 'IDs' : 'documents'} folder in Drive.`, tone: 'success' });
     setPendingDoc(null);
@@ -216,7 +229,12 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
     return true;
   }
 
-  // Save tap. The Drive token request (begin) happens synchronously inside this handler.
+  /** Save is the token gesture for anything with a due date: a renewal to-do needs a calendar token for its alert. */
+  function calendarGesture(expiry: string) {
+    return expiry ? startCalendarGestureIfNeeded(backend, { sessionEmail: session?.email ?? null, myProfile }) : null;
+  }
+
+  // Save tap. The Drive / Calendar token requests happen synchronously inside this handler.
   function onSave() {
     if (!form || !path) return;
     if (!validate(form)) return;
@@ -232,6 +250,7 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
         patch.link = b.link;
         patch.location = b.location;
       }
+      if (f.expiryDate && f.expiryDate !== (editing.expiryDate ?? '')) void calendarGesture(f.expiryDate);
       setSaving(true);
       void docs.update(editing.id, patch)
         .then(() => { toast.show({ message: 'Saved.', tone: 'success' }); onClose(); })
@@ -241,6 +260,7 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
     }
 
     if (!isUpload) {
+      void calendarGesture(f.expiryDate);
       setSaving(true);
       void docs.create(baseInput(f))
         .then(() => { toast.show({ message: 'Document added.', tone: 'success' }); onClose(); })
@@ -251,7 +271,11 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
 
     const file = f.file;
     if (!file) return;
-    const folderP = up.begin({ identity: isIdentityType(f.docType) });
+    // One popup per tap: with no Drive token, the Drive popup also asks for the calendar scopes;
+    // with a Drive token, the calendar popup (if needed) is this tap's popup.
+    const needCalendar = !!f.expiryDate && !backend.tokens.hasToken('calendar');
+    if (needCalendar && backend.tokens.hasToken('drive')) void calendarGesture(f.expiryDate);
+    const folderP = up.begin({ identity: isIdentityType(f.docType), alsoCalendar: needCalendar });
     void (async () => {
       const folder = await folderP;
       if (!folder) return;
@@ -280,7 +304,8 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
     const file = form.file;
     const doc = pendingDoc;
     const expiry = form.expiryDate ? (form.expiryDate as ISODate) : null;
-    const needsBegin = !lastFolder || !up.state.issue || up.state.issue.kind === 'signed-out';
+    const alreadyUploaded = uploadedRef.current?.docId === doc.id;
+    const needsBegin = !alreadyUploaded && (!lastFolder || !up.state.issue || up.state.issue.kind === 'signed-out');
     const folderP = needsBegin ? up.begin({ identity: doc.isIdentity }) : Promise.resolve(null);
     void (async () => {
       let target = lastFolder;
@@ -291,6 +316,7 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
         setLastFolder(target);
       }
       if (target) await finishUpload(doc, file, target, expiry);
+      else if (alreadyUploaded) await finishUpload(doc, file, { targetId: '', ids: doc.isIdentity }, expiry);
     })();
   }
 
@@ -298,6 +324,13 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
     up.reset();
     const doc = pendingDoc;
     setPendingDoc(null);
+    if (doc && uploadedRef.current?.docId === doc.id) {
+      // The file made it to Drive; keep the record pointing at it rather than orphaning the file.
+      const info = uploadedRef.current.info;
+      uploadedRef.current = null;
+      try { await backend.store.updateDocument(doc.id, { driveFileId: info.id, link: info.webViewLink, driveOwner: me, location: 'drive' }); } catch { /* card shows it */ }
+      return;
+    }
     if (doc) {
       try { await docsRef.current.remove(doc); } catch { /* the card shows "File not uploaded" with Remove */ }
     }
@@ -310,14 +343,25 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
   }
 
   const title = isEdit ? 'Edit document' : path ? 'Add document' : 'Add a document';
+  // Anything typed or chosen beyond the defaults (an upload in progress is guarded too).
+  const dirty = opened && form != null && !saving && (
+    up.busy || (isEdit && editing
+      ? form.title !== editing.title || form.expiryDate !== (editing.expiryDate ?? '') || form.note !== editing.lostOrStolenNote || form.link !== (editing.link ?? '') || form.file != null
+      : form.titleTouched || form.expiryDate !== '' || form.note !== '' || form.link !== '' || form.file != null));
   const holderChoices = (() => {
     const base = [{ value: me, label: nameOf(me) }, { value: partner, label: nameOf(partner) }];
     if (path === 'id-upload' && !isEdit) return [{ value: me, label: nameOf(me) }];
-    return identity ? base : [...base, { value: 'both', label: 'Both of us' }];
+    return identity ? base : [...base, { value: 'both', label: 'Ours' }];
   })();
 
   return (
-    <ResponsiveSheet opened={opened} onClose={handleClose} title={title}>
+    <ResponsiveSheet
+      opened={opened}
+      onClose={handleClose}
+      title={title}
+      dirty={dirty}
+      discardTitle={isEdit ? 'Discard your changes to this document?' : 'Discard this document?'}
+    >
       {!path ? (
         <Stack gap="sm">
           <Text size="sm" c="dimmed">What are you adding?</Text>
@@ -330,7 +374,7 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
       ) : form ? (
         <Stack gap="md">
           {identity ? (
-            <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={18} />} title={NUMBER_WARNING}>
+            <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={18} />} title={NUMBER_WARNING} styles={{ title: { color: v('text') } }}>
               The dashboard keeps only the type, whose it is, the expiry date and where it's kept. Reminders never include numbers.
             </Alert>
           ) : null}
@@ -417,6 +461,9 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
             label="If it's lost or stolen (optional)"
             placeholder="Who to call and what to do"
             value={form.note}
+            // Warn, don't block: a helpline phone number is legitimate here, a document number isn't.
+            description={identity && looksLikeNumber(form.note) ? `This looks like it contains a number. ${NUMBER_WARNING} A phone number to call is fine.` : undefined}
+            styles={identity && looksLikeNumber(form.note) ? { description: { color: v('warning') } } : undefined}
             onChange={(e) => patchForm({ note: e.currentTarget.value })}
             autosize
             minRows={2}
@@ -430,20 +477,18 @@ export function AddDocumentSheet({ opened, onClose, editing = null, initialPath 
             onGiveUp={pendingDoc ? () => { void giveUp(); } : undefined}
           />
 
-          <Group justify="space-between" gap="sm">
-            {!isEdit && !initialPath ? (
-              <Button variant="subtle" color="gray" mih={44} onClick={() => choosePath(null)} disabled={up.busy || saving || pendingDoc != null}>Back</Button>
-            ) : <span />}
-            <Group gap="sm">
-              <Button variant="default" mih={44} onClick={handleClose}>Cancel</Button>
-              <Button mih={44} onClick={onSave} loading={saving || up.busy} disabled={up.state.phase === 'error' && pendingDoc != null}>
-                {isEdit ? 'Save changes' : isUpload ? 'Upload and save' : 'Save document'}
-              </Button>
-            </Group>
-          </Group>
           {identity && isUpload ? (
             <Text size="xs" c="dimmed">{`Only you and ${nameOf(partner)} can open it. Never turn on "Make available offline" for ID files.`}</Text>
           ) : null}
+          <SheetFooter>
+            {!isEdit && !initialPath ? (
+              <Button variant="subtle" color="gray" mih={44} mr="auto" onClick={() => choosePath(null)} disabled={up.busy || saving || pendingDoc != null}>Back</Button>
+            ) : null}
+            <Button variant="default" mih={44} onClick={handleClose}>Cancel</Button>
+            <Button mih={44} onClick={onSave} loading={saving || up.busy} disabled={up.state.phase === 'error' && pendingDoc != null}>
+              {isEdit ? 'Save changes' : isUpload ? 'Upload and save' : 'Save document'}
+            </Button>
+          </SheetFooter>
         </Stack>
       ) : null}
     </ResponsiveSheet>

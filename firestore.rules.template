@@ -77,6 +77,12 @@ service cloud.firestore {
         && m.consentInProduction is bool && m.sharesAccepted is bool && m.phoneNotifications is bool
         && m.passkey is bool && m.inactiveAccountManager is bool;
     }
+    // Every element a calendar id: a string of 1..256 chars without spaces (rules can't loop, and
+    // join() would turn numbers into text, so each index is type-checked).
+    function calIdAt(l, i) { return l.size() <= i || (l[i] is string && l[i].matches('[^ ]{1,256}')); }
+    function calendarIdsOk(l) {
+      return calIdAt(l, 0) && calIdAt(l, 1) && calIdAt(l, 2) && calIdAt(l, 3) && calIdAt(l, 4) && calIdAt(l, 5) && calIdAt(l, 6) && calIdAt(l, 7) && calIdAt(l, 8) && calIdAt(l, 9) && calIdAt(l, 10) && calIdAt(l, 11) && calIdAt(l, 12) && calIdAt(l, 13) && calIdAt(l, 14) && calIdAt(l, 15) && calIdAt(l, 16) && calIdAt(l, 17) && calIdAt(l, 18) && calIdAt(l, 19);
+    }
     function validProfile(d, uid) {
       return exactKeys(d, profileKeys())
         && d.uid == uid && d.role == myRole() && d.email == tokenEmail()
@@ -84,6 +90,7 @@ service cloud.firestore {
         && isZone(d.timeZone) && isHHmm(d.defaultAlertTime)
         && isStrOrNull(d.googleSub, 128) && isStrOrNull(d.primaryCalendarId, 256)
         && d.extraCalendarIds is list && d.extraCalendarIds.size() <= 20
+        && calendarIdsOk(d.extraCalendarIds)
         && isStrOrNull(d.deadlinesCalendarId, 256) && isStrOrNull(d.docsFolderId, 256)
         && d.sessionsValidAfter is int && d.sessionsValidAfter >= 0
         && isTsOrNull(d.lastTestPopupConfirmedAt)
@@ -194,11 +201,39 @@ service cloud.firestore {
     }
     // Ours, or my own personal list.
     function ownerOk(d) { return d.list == 'ours' || d.list == myRole(); }
+    // Completion is recorded as the person doing it ("Done by Ben" can't be spoofed): when a task
+    // turns done (or its completion changes), completedBy must be me.
+    function completionOk(d, before) {
+      return d.status == 'open'
+        || (before != null && before.status == 'done' && d.completedBy == before.completedBy && d.completedAt == before.completedAt)
+        || d.completedBy == myRole();
+    }
     // A document's renewal task lives on the HOLDER's list (Ours for 'both'), so either person may
-    // keep it in line with the document (create / reschedule / complete / remove).
-    function renewalOk(d) {
-      return d.sourceDocId != null && existsAfter(documentPath(d.sourceDocId))
-        && getAfter(documentPath(d.sourceDocId)).data.holder == (d.list == 'ours' ? 'both' : d.list);
+    // keep it in line with the document. Narrowed to what renewal sync writes: a canonical
+    // "Renew <name>'s <type>" title (never numbers), no notes, and the document must exist and
+    // be the one that holds this task.
+    function holderListOk(doc, d) { return doc.holder == (d.list == 'ours' ? 'both' : d.list); }
+    function renewalTitleOk(d) { return d.title.matches("Renew [^0-9]{1,120}"); }
+    // Create on the partner's list: the document existed BEFORE this write and is linked to this
+    // task in the same batch (renewalTaskId == tid).
+    function renewalCreateOk(d, tid) {
+      return d.sourceDocId != null && d.notes == '' && d.status == 'open' && renewalTitleOk(d)
+        && exists(documentPath(d.sourceDocId))
+        && holderListOk(getAfter(documentPath(d.sourceDocId)).data, d)
+        && getAfter(documentPath(d.sourceDocId)).data.deletedAt == null
+        && getAfter(documentPath(d.sourceDocId)).data.renewalTaskId == tid;
+    }
+    function renewalKeys() {
+      return ['title', 'list', 'assignees', 'dueDate', 'dueTime', 'timeZone', 'categoryId', 'status', 'completedAt',
+        'completedBy', 'alerts', 'updatedAt', 'deletedAt'];
+    }
+    // Update by someone who doesn't own the list: only the renewal-sync fields, title stays canonical.
+    function renewalUpdateOk() {
+      let d = request.resource.data;
+      return resource.data.sourceDocId != null
+        && d.diff(resource.data).affectedKeys().hasOnly(renewalKeys())
+        && renewalTitleOk(d)
+        && holderListOk(getAfter(documentPath(resource.data.sourceDocId)).data, d);
     }
     // The partner's personal list: only tick done/undone, alert bookkeeping (either person's
     // reconciler keeps both alert events), and re-homing when the task's category is being deleted.
@@ -213,15 +248,17 @@ service cloud.firestore {
       allow read: if fullMember();
       allow create: if fullMember() && validTask(request.resource.data, tid)
         && request.resource.data.createdBy == myRole() && request.resource.data.deletedAt == null
-        && (ownerOk(request.resource.data) || renewalOk(request.resource.data));
+        && completionOk(request.resource.data, null)
+        && (ownerOk(request.resource.data) || renewalCreateOk(request.resource.data, tid));
+      // sourceDocId is immutable: an ordinary task can't be turned into a "renewal" task.
       allow update: if fullMember() && validTask(request.resource.data, tid)
-        && unchanged(['id', 'createdBy', 'createdAt'])
+        && unchanged(['id', 'createdBy', 'createdAt', 'sourceDocId'])
+        && completionOk(request.resource.data, resource.data)
         && ((ownerOk(resource.data) && ownerOk(request.resource.data))
+          || partnerTickOk()
           // Renewal task kept in line with its document. The document may already carry its new
           // holder in this write sequence, so only the AFTER state must match it.
-          || (resource.data.sourceDocId != null && request.resource.data.sourceDocId == resource.data.sourceDocId
-            && renewalOk(request.resource.data))
-          || partnerTickOk());
+          || renewalUpdateOk());
       allow delete: if false;
     }
 
@@ -248,9 +285,14 @@ service cloud.firestore {
       allow read: if fullMember();
       allow create: if fullMember() && validDocument(request.resource.data, did)
         && request.resource.data.createdBy == myRole() && request.resource.data.deletedAt == null;
+      // Where it points (link / Drive file) and what kind of document it is may only be changed by
+      // the person who added it, its holder or the Drive file's owner: the partner can't repoint
+      // "Open in Drive" or downgrade a passport to 'other' to allow an http link.
       allow update: if fullMember() && validDocument(request.resource.data, did)
         && unchanged(['id', 'createdBy', 'createdAt'])
-        && (unchanged(['deletedAt']) || resource.data.createdBy == myRole());
+        && (unchanged(['deletedAt']) || resource.data.createdBy == myRole())
+        && (unchanged(['link', 'driveFileId', 'driveOwner', 'docType', 'isIdentity', 'location'])
+          || resource.data.createdBy == myRole() || resource.data.holder == myRole() || resource.data.driveOwner == myRole());
       allow delete: if false;
     }
 

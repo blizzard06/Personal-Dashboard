@@ -88,7 +88,7 @@ describe('first sign-in', () => {
     const { store } = storeFor('A');
     const p = await profiles(store, (x) => !!x.A);
     expect(p.A).toMatchObject({ uid: UID.A, role: 'A', email: EMAIL.A, displayName: 'Asha', sessionsValidAfter: 0 });
-    expect(await household(store, (h) => h != null)).toMatchObject({ schemaVersion: 1, pollSeconds: 180, idStorageMode: 'vault' });
+    expect(await household(store, (h) => h != null)).toMatchObject({ schemaVersion: 1, pollSeconds: 180, idStorageMode: 'drive' });
     const cats = await categories(store, (c) => c.length > 0);
     expect(cats.map((c) => c.id).sort()).toEqual(starterCategorySeed('x', 'A').map((c) => c.id).sort());
     // A second device for the same person does not overwrite anything.

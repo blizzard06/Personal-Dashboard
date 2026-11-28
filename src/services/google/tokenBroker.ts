@@ -140,8 +140,8 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
     return loadPromise;
   }
 
-  function scopeString(set: GoogleScopeSet): string {
-    return [...IDENTITY_SCOPES, ...SCOPES[set]].join(' ');
+  function scopeString(set: GoogleScopeSet, also: readonly GoogleScopeSet[] = []): string {
+    return [...new Set([...IDENTITY_SCOPES, ...SCOPES[set], ...also.flatMap((a) => SCOPES[a])])].join(' ');
   }
 
   function onResponse(set: GoogleScopeSet, resp: GisTokenResponse) {
@@ -196,7 +196,7 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
   }
 
   /** Opens the GIS popup now (synchronously). */
-  function requestNow(oauth2: GisOauth2, set: GoogleScopeSet): Promise<string> {
+  function requestNow(oauth2: GisOauth2, set: GoogleScopeSet, also: readonly GoogleScopeSet[]): Promise<string> {
     return new Promise<string>((resolve, reject) => {
       const previous = pending.get(set);
       if (previous) previous.reject(new GoogleApiError(0, 'Superseded by a new Google request.', 'popup_closed', 'popupClosed'));
@@ -207,6 +207,7 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
           ...(hint ? { login_hint: hint } : {}),
           prompt: forceSelectAccount ? 'select_account' : '',
           include_granted_scopes: true,
+          ...(also.length > 0 ? { scope: scopeString(set, also) } : {}),
         });
       } catch (e) {
         pending.delete(set);
@@ -215,9 +216,10 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
     });
   }
 
-  function getToken(set: GoogleScopeSet, o: { interactive: boolean }): Promise<string> {
+  function getToken(set: GoogleScopeSet, o: { interactive: boolean; alsoFor?: GoogleScopeSet[] }): Promise<string> {
+    const also = (o.alsoFor ?? []).filter((a) => a !== set && validFor(a) == null);
     const cached = validFor(set);
-    if (cached) return Promise.resolve(cached.accessToken);
+    if (cached && also.length === 0) return Promise.resolve(cached.accessToken);
     if (!o.interactive) {
       return Promise.reject(new GoogleApiError(401, 'Not connected to Google yet. Tap Load calendar or Reconnect Google.', 'no_token', 'auth'));
     }
@@ -226,10 +228,10 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
     const oauth2 = gisOauth2();
     // Synchronous path when GIS is ready (the normal case: it is preloaded). Otherwise load first;
     // the browser may then block the popup, which surfaces as 'popupClosed' ("tap to try again").
-    const p = oauth2 ? requestNow(oauth2, set) : ensureLoaded().then(() => {
+    const p = oauth2 ? requestNow(oauth2, set, also) : ensureLoaded().then(() => {
       const loaded = gisOauth2();
       if (!loaded) throw new GoogleApiError(0, "Couldn't load Google sign-in. Check your connection.", 'gis_unavailable', 'network');
-      return requestNow(loaded, set);
+      return requestNow(loaded, set, also);
     });
     inflight.set(set, p);
     const clear = () => {

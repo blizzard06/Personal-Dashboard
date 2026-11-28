@@ -144,6 +144,8 @@ export interface MergeOptions {
   parentFlags: ParentFlagLookup;
   /** Zone used to order all-day events among timed ones. */
   timeZone: string;
+  /** Who is looking: a readable copy on the viewer's own calendar is the representative. */
+  viewer?: Role | null;
 }
 
 const DISPLAY_SOURCES = ['ours', 'A', 'B'] as const;
@@ -152,10 +154,10 @@ function parentFlagOf(event: CalEvent, flags: ParentFlagLookup): ShowOnSharedFla
   return event.recurringEventId != null ? flags.get(parentFlagKey(event.calendarId, event.recurringEventId)) : undefined;
 }
 
-/** Higher = better representative copy. */
-function copyScore(e: CalEvent): number {
-  return (e.isPrivateHidden ? 0 : 16) + (e.source === 'ours' ? 8 : 0) + (e.selfResponse === 'declined' ? 0 : 4)
-    + (e.organizerSelf ? 2 : 0) + (e.source === 'A' ? 1 : 0);
+/** Higher = better representative copy. The viewer's own copy beats organizer/A tie-breaks (not Ours). */
+function copyScore(e: CalEvent, viewer: Role | null): number {
+  return (e.isPrivateHidden ? 0 : 32) + (e.source === 'ours' ? 16 : 0) + (e.selfResponse === 'declined' ? 0 : 8)
+    + (viewer != null && e.source === viewer ? 4 : 0) + (e.organizerSelf ? 2 : 0) + (e.source === 'A' ? 1 : 0);
 }
 
 /** Sort comparator: start date, all-day first within a day, start instant, end, summary, key. */
@@ -186,14 +188,23 @@ function compareMerged(zone: string) {
  * via the representative's selfResponse). `inOurs`: present on the Ours calendar OR any personal
  * copy's effective flag is '1'. `seriesShared`: a personal copy's series-parent flag is '1'.
  * The representative `event` prefers a readable copy, then the Ours copy, then a non-declined copy,
- * then the copy where organizerSelf is true, then A's.
+ * then the viewer's own copy (opts.viewer), then the copy where organizerSelf is true, then A's.
+ * `copies` keeps every copy; `flaggedBy` = roles whose own copy is flagged into Ours.
  */
 export function mergeEvents(eventsBySource: Partial<Record<CalendarSource, CalEvent[]>>, opts: MergeOptions): MergedEvent[] {
   const zone = safeTimeZone(opts.timeZone);
   const groups = new Map<string, CalEvent[]>();
+  const viewerRole = opts.viewer ?? null;
   for (const source of DISPLAY_SOURCES) {
-    for (const ev of eventsBySource[source] ?? []) {
-      if (ev.status === 'cancelled' || ev.hdKind === 'deadline') continue;
+    for (const raw of eventsBySource[source] ?? []) {
+      if (raw.status === 'cancelled' || raw.hdKind === 'deadline') continue;
+      // With reader ("free/busy"-like) access Google may send a partner's private event with no
+      // summary and no visibility field at all: treat an event on the PARTNER's calendar with no
+      // title, notes or place as private rather than "(No title)".
+      const ev = viewerRole && (raw.source === 'A' || raw.source === 'B') && raw.source !== viewerRole && !raw.isPrivateHidden
+        && raw.summary.trim() === '' && raw.description.trim() === '' && raw.location.trim() === ''
+        ? { ...raw, isPrivateHidden: true }
+        : raw;
       if (ev.source === 'deadlinesA' || ev.source === 'deadlinesB') continue;
       const key = dedupeKey(ev);
       const list = groups.get(key);
@@ -214,11 +225,13 @@ export function mergeEvents(eventsBySource: Partial<Record<CalendarSource, CalEv
     const peopleSet = going.size > 0 ? going : all;
     const people = (['A', 'B'] as const).filter((r) => peopleSet.has(r));
     const onOurs = copies.some((c) => c.source === 'ours');
-    const flagged = personal.some((c) => effectiveShowOnShared(c, parentFlagOf(c, opts.parentFlags)));
+    const flaggedCopies = personal.filter((c) => effectiveShowOnShared(c, parentFlagOf(c, opts.parentFlags)));
+    const flaggedBy = (['A', 'B'] as const).filter((r) => flaggedCopies.some((c) => c.source === r));
     const seriesShared = personal.some((c) => parentFlagOf(c, opts.parentFlags) === '1');
+    const viewer = opts.viewer ?? null;
     let event = copies[0] as CalEvent;
-    for (const c of copies) if (copyScore(c) > copyScore(event)) event = c;
-    rows.push({ key, event, people, inOurs: onOurs || flagged, seriesShared });
+    for (const c of copies) if (copyScore(c, viewer) > copyScore(event, viewer)) event = c;
+    rows.push({ key, event, people, inOurs: onOurs || flaggedCopies.length > 0, seriesShared, copies: [...copies], flaggedBy });
   }
   return rows.sort(compareMerged(zone));
 }

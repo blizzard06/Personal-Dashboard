@@ -107,12 +107,7 @@ function CategoryRow({ category, isChild, index, count, onUp, onDown, onEdit, on
         {label(category)}
         {archived ? <Badge component="span" ml={8} size="sm" variant="light" color="gray">Archived</Badge> : null}
       </Text>
-      <ActionIcon variant="subtle" color="gray" size={44} onClick={onUp} disabled={index === 0} aria-label={`Move ${category.name} up`}>
-        <IconArrowUp size={18} />
-      </ActionIcon>
-      <ActionIcon variant="subtle" color="gray" size={44} onClick={onDown} disabled={index === count - 1} aria-label={`Move ${category.name} down`}>
-        <IconArrowDown size={18} />
-      </ActionIcon>
+      {/* Moving lives in the ⋯ menu: one control per row keeps the list calm. */}
       <Menu position="bottom-end" withinPortal>
         <Menu.Target>
           <ActionIcon variant="subtle" color="gray" size={44} aria-label={`More actions for ${category.name}`}>
@@ -120,7 +115,9 @@ function CategoryRow({ category, isChild, index, count, onUp, onDown, onEdit, on
           </ActionIcon>
         </Menu.Target>
         <Menu.Dropdown>
-          <Menu.Item leftSection={<IconPencil size={16} />} onClick={onEdit}>Rename or change emoji</Menu.Item>
+          <Menu.Item leftSection={<IconPencil size={16} />} onClick={onEdit} mih={44}>Rename or change emoji</Menu.Item>
+          {index > 0 ? <Menu.Item leftSection={<IconArrowUp size={16} />} onClick={onUp} mih={44}>Move up</Menu.Item> : null}
+          {index < count - 1 ? <Menu.Item leftSection={<IconArrowDown size={16} />} onClick={onDown} mih={44}>Move down</Menu.Item> : null}
           {onAddChild ? <Menu.Item leftSection={<IconPlus size={16} />} onClick={onAddChild}>Add a sub-category</Menu.Item> : null}
           <Menu.Item leftSection={archived ? <IconArchiveOff size={16} /> : <IconArchive size={16} />} onClick={onArchiveToggle}>
             {archived ? 'Unarchive' : 'Archive'}
@@ -305,7 +302,15 @@ export function CategoryManager({ opened, onClose }: CategoryManagerProps) {
         <DeletePrompt category={deleting} onDone={() => setDeleting(null)} />
       ) : (
         <Stack gap="sm">
-          <Text size="sm" c="dimmed">Two levels: categories and their sub-categories. Archived ones stay on their to-dos but leave the pickers.</Text>
+          <Group justify="space-between" wrap="wrap" gap="xs">
+            <Text size="sm" c="dimmed" style={{ flex: '1 1 220px' }}>Two levels: categories and their sub-categories. Archived ones stay on their to-dos but leave the pickers.</Text>
+            {tree.length > 0 && editing?.kind !== 'new-top' ? (
+              <Button variant="light" leftSection={<IconPlus size={16} />} onClick={() => setEditing({ kind: 'new-top' })} mih={44}>Add category</Button>
+            ) : null}
+          </Group>
+          {editing?.kind === 'new-top' ? (
+            <CategoryForm nameLabel="New category" submitLabel="Add category" onSubmit={submitNew(null)} onCancel={() => setEditing(null)} />
+          ) : null}
           {!loading && tree.length === 0 && editing?.kind !== 'new-top' ? (
             <EmptyState title="No categories yet" description="Categories group your to-dos, like Home › Repairs." action={{ label: 'Add a category', onClick: () => setEditing({ kind: 'new-top' }) }} />
           ) : null}
@@ -331,13 +336,6 @@ export function CategoryManager({ opened, onClose }: CategoryManagerProps) {
               </li>
             ))}
           </Stack>
-          {editing?.kind === 'new-top' ? (
-            <CategoryForm nameLabel="New category" submitLabel="Add category" onSubmit={submitNew(null)} onCancel={() => setEditing(null)} />
-          ) : tree.length > 0 || loading ? (
-            <Button variant="light" leftSection={<IconPlus size={16} />} onClick={() => setEditing({ kind: 'new-top' })} mih={44} style={{ alignSelf: 'flex-start' }}>
-              New category
-            </Button>
-          ) : null}
           <Group justify="flex-end">
             <Button variant="default" onClick={close} mih={44}>Done</Button>
           </Group>

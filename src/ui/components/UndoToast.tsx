@@ -28,7 +28,7 @@ export function showUndoToast({ message, onUndo, undoLabel = 'Undo', durationMs 
     withCloseButton: true,
     message: (
       <Group justify="space-between" wrap="nowrap" gap="sm">
-        <Text size="sm">{message}</Text>
+        <Text size="sm" lineClamp={2} style={{ overflowWrap: 'anywhere' }}>{message}</Text>
         <Button
           size="compact-sm"
           variant="subtle"

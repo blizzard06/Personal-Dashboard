@@ -113,7 +113,7 @@ cp .env.example .env
 | `VITE_FIREBASE_PROJECT_ID` | from step 1.6 |
 | `VITE_FIREBASE_APP_ID` | from step 1.6 |
 | `VITE_GOOGLE_CLIENT_ID` | from step 3.4 |
-| `VITE_ALLOWED_EMAILS` | `a@gmail.com,b@gmail.com`: person A first |
+| `VITE_ALLOWED_EMAILS` | `a@gmail.com,b@gmail.com`: person A first. The build ships only SHA-256 hashes of these (never the addresses); the rules are the real allowlist |
 | `ALLOWED_EMAILS` | the same two addresses, same order (used only by the rules renderer) |
 | `ALLOWED_UIDS` | leave empty for now (step 8) |
 | `VITE_APP_URL` | `https://<domain>` (no trailing slash; alert events link back here) |
@@ -169,9 +169,20 @@ npm run build
 firebase deploy --only hosting,firestore:rules,firestore:indexes
 ```
 
-`firebase.json` sends the security headers. The CSP is sent as **Report-Only** at first. Once the
-Phase 0 sign-in tests (T3) show no violations in the browser console, rename the header to
-`Content-Security-Policy` and deploy again. `index.html` and the app routes are `no-store`, and
+`firebase.json` sends the security headers. The CSP is sent as **Report-Only** at first, and
+Report-Only **protects nothing** (there is no report endpoint either), so switching it on is a
+required step, not an option:
+
+1. Run the Phase 0 sign-in tests (T3), both popup and redirect sign-in, with the browser console
+   open. The `**` header also covers Firebase's own `/__/auth/handler` and `/__/auth/iframe`
+   pages, so redirect sign-in is the test that matters.
+2. When there are no violations, rename the header key to `Content-Security-Policy` and deploy
+   again. Repeat T3 once with the enforcing header.
+
+`frame-src` allows only `'self'` and `accounts.google.com`: `authDomain` is the hosting domain
+(step 3), so no `*.firebaseapp.com` frame is needed. If you kept `authDomain` on
+`<project-id>.firebaseapp.com`, add exactly `https://<project-id>.firebaseapp.com` (never the
+wildcard). `index.html` and the app routes are `no-store`, and
 `/assets/**` is cached as immutable. After each deploy, open phones see **Update available ·
 Reload**.
 

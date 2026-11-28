@@ -170,15 +170,16 @@ export function createDemoBackend(opts?: DemoBackendOptions): Backend {
 
   const tokens: TokenBroker = {
     hasToken: has,
-    getToken(set, { interactive }) {
-      if (has(set)) return Promise.resolve(`demo-token-${set}`);
+    getToken(set, { interactive, alsoFor = [] }) {
+      const extra = alsoFor.filter((a) => !has(a));
+      if (has(set) && extra.length === 0) return Promise.resolve(`demo-token-${set}`);
       if (!interactive || !state.signedIn) {
         return Promise.reject(new GoogleApiError(401, 'Not connected to Google yet. Tap Load calendar or Reconnect Google.', 'no_token', 'auth'));
       }
       const who = viewer();
       // The "popup": the person grants every scope of the set after a short pause.
       return delay().then(() => {
-        for (const s of [...SCOPES[set], ...IDENTITY_SCOPES]) granted[who].add(s);
+        for (const s of [...SCOPES[set], ...extra.flatMap((a) => SCOPES[a]), ...IDENTITY_SCOPES]) granted[who].add(s);
         notifyTokens();
         return `demo-token-${set}`;
       });

@@ -292,6 +292,7 @@ export function sanitizeProfilePatch(patch: Partial<UserProfile>, now: ISOTimest
 
 // ---------- rules mirror (demo) ----------
 
+const DOC_POINTER_KEYS = new Set<keyof DocumentRecord>(['link', 'driveFileId', 'driveOwner', 'docType', 'isIdentity', 'location']);
 const PARTNER_TASK_KEYS = new Set<keyof Task>(['status', 'completedAt', 'completedBy', 'alerts', 'updatedAt', 'categoryId']);
 
 function changedKeys<T extends object>(before: T, after: T): (keyof T)[] {
@@ -300,10 +301,28 @@ function changedKeys<T extends object>(before: T, after: T): (keyof T)[] {
 }
 
 const ownerOk = (t: Pick<Task, 'list'>, me: Role) => t.list === 'ours' || t.list === me;
-function renewalOk(t: Task, documents: readonly DocumentRecord[]): boolean {
-  if (t.sourceDocId == null) return false;
-  const d = documents.find((x) => x.id === t.sourceDocId);
-  return d != null && d.holder === (t.list === 'ours' ? 'both' : t.list);
+/** Canonical renewal title: "Renew <name>'s <type>" with no digits (same regex as the rules). */
+const RENEWAL_TITLE = /^Renew [^0-9]{1,120}$/;
+const RENEWAL_KEYS = new Set<keyof Task>(['title', 'list', 'assignees', 'dueDate', 'dueTime', 'timeZone', 'categoryId', 'status',
+  'completedAt', 'completedBy', 'alerts', 'updatedAt', 'deletedAt']);
+const holderListOk = (t: Task, d: DocumentRecord) => d.holder === (t.list === 'ours' ? 'both' : t.list);
+/** Create on the partner's list: the document exists and is linked to this task in the same write. */
+function renewalCreateOk(t: Task, documentsAfter: readonly DocumentRecord[]): boolean {
+  if (t.sourceDocId == null || t.notes !== '' || t.status !== 'open' || !RENEWAL_TITLE.test(t.title)) return false;
+  const d = documentsAfter.find((x) => x.id === t.sourceDocId);
+  return d != null && d.deletedAt == null && holderListOk(t, d) && d.renewalTaskId === t.id;
+}
+function renewalUpdateOk(before: Task, after: Task, documents: readonly DocumentRecord[]): boolean {
+  if (before.sourceDocId == null || !RENEWAL_TITLE.test(after.title)) return false;
+  if (!changedKeys(before, after).every((k) => RENEWAL_KEYS.has(k))) return false;
+  const d = documents.find((x) => x.id === before.sourceDocId);
+  return d != null && holderListOk(after, d);
+}
+/** completedBy is always the person recording the completion. */
+function completionOk(before: Task | null, after: Task, me: Role): boolean {
+  if (after.status === 'open') return true;
+  if (before && before.status === 'done' && before.completedBy === after.completedBy && before.completedAt === after.completedAt) return true;
+  return after.completedBy === me;
 }
 
 /**
@@ -316,18 +335,18 @@ export function taskWriteRefusal(
   me: Role,
   ctx: { documents: readonly DocumentRecord[]; categoriesAfter: readonly Category[] },
 ): string | null {
+  if (!completionOk(before, after, me)) return 'A to-do can only be marked done by the person ticking it.';
   if (!before) {
     if (after.createdBy !== me) return 'A to-do must be created by the person adding it.';
-    return ownerOk(after, me) || renewalOk(after, ctx.documents)
+    return ownerOk(after, me) || renewalCreateOk(after, ctx.documents)
       ? null
       : "You can add to-dos to your own list or Ours, not to your partner's list.";
   }
   if (after.id !== before.id || after.createdBy !== before.createdBy || after.createdAt !== before.createdAt) {
     return "A to-do's id, creator and creation time can't change.";
   }
+  if (after.sourceDocId !== before.sourceDocId) return "A to-do can't be linked to a different document.";
   if (ownerOk(before, me) && ownerOk(after, me)) return null;
-  // Renewal task kept in line with its document (the document may already have its new holder).
-  if (before.sourceDocId != null && after.sourceDocId === before.sourceDocId && renewalOk(after, ctx.documents)) return null;
   if (!ownerOk(before, me) && after.list === before.list) {
     const changed = changedKeys(before, after);
     const onlyAllowed = changed.every((k) => PARTNER_TASK_KEYS.has(k));
@@ -335,6 +354,8 @@ export function taskWriteRefusal(
       || (before.categoryId != null && ctx.categoriesAfter.some((c) => c.id === before.categoryId && c.deletedAt != null));
     if (onlyAllowed && categoryOk) return null;
   }
+  // Renewal task kept in line with its document (the document may already have its new holder).
+  if (renewalUpdateOk(before, after, ctx.documents)) return null;
   return "Your partner's personal list is read-only — you can only tick their to-dos done.";
 }
 
@@ -345,6 +366,10 @@ export function documentWriteRefusal(before: DocumentRecord, after: DocumentReco
   }
   if (after.deletedAt !== before.deletedAt && before.createdBy !== me) {
     return 'Only the person who added this document can remove it.';
+  }
+  const pointer = changedKeys(before, after).some((k) => DOC_POINTER_KEYS.has(k));
+  if (pointer && before.createdBy !== me && before.holder !== me && before.driveOwner !== me) {
+    return 'Only the person who added this document, or whose it is, can change its file, link or type.';
   }
   return null;
 }

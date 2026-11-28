@@ -39,6 +39,16 @@ export interface ReconcileError { taskId: string | null; recipient: Role | null;
 
 export type ReconcileLogEntry = Parameters<DataStore['appendReconcilerLog']>[0];
 
+/** An alert event that looks orphaned (shown on Setup & Health while clean-up is paused). */
+export interface DeleteCandidate { calendarId: string; eventId: string; summary: string; taskId: string | null; recipient: Role | null; reason: string }
+
+/** Plain copy for an alert that can't be written because the Deadlines calendar isn't usable. */
+export function calendarAccessMessage(recipient: Role, me: Role, profiles: Partial<Record<Role, UserProfile>>): string {
+  if (recipient === me) return "Your Deadlines calendar can't be changed by the dashboard. Open Setup & Health and run the Deadlines step again.";
+  const name = profiles[recipient]?.displayName || 'Your partner';
+  return `${name}'s Deadlines calendar isn't shared with you any more — ask ${name} to share it with you as "Make changes to events".`;
+}
+
 /** A Deadlines calendar this run could not use. */
 export interface CalendarProblem { recipient: Role; calendarId: string; kind: GoogleErrorKind; message: string }
 
@@ -55,8 +65,11 @@ export interface ReconcileReport {
   /** Alerts left pending (e.g. partner not set up). */
   pending: number;
   errors: ReconcileError[];
-  /** Non-null when orphan clean-up stopped at the cap: "Alert clean-up paused (N look orphaned)". */
-  paused: { orphanCount: number } | null;
+  /**
+   * Non-null when orphan clean-up stopped at the cap: "Alert clean-up paused (N look orphaned)".
+   * `candidates` lists what a resumed (manual) run would look at, so a person can check first.
+   */
+  paused: { orphanCount: number; candidates?: DeleteCandidate[] } | null;
   /** Recipients whose alerts wait for them to finish setup (no Deadlines calendar yet). */
   waitingForSetup?: Role[];
   /** Calendars skipped this run (sharing removed/changed, network, …). */
@@ -105,6 +118,34 @@ export const MAX_VERSION_BUMPS = 3;
 export const CALENDAR_PROBLEM_BACKOFF_MS = 10 * 60_000;
 
 const sourceFor = (role: Role): CalendarSource => (role === 'A' ? 'deadlinesA' : 'deadlinesB');
+
+/**
+ * A Deadlines calendar id is written by its owner but used by BOTH reconcilers (they insert into
+ * it and delete hdKind=deadline events from it). Refuse ids that point at someone's primary,
+ * extra or the Ours calendar (e.g. a partner setting theirs to my primary): that person's alerts
+ * then wait as if not set up, and nothing is deleted there.
+ */
+export function safeDeadlineIds(profiles: Partial<Record<Role, UserProfile>>, household: Household | null): Partial<Record<Role, UserProfile>> {
+  const taken = new Set<string>();
+  for (const r of ROLES) {
+    const p = profiles[r];
+    if (!p) continue;
+    for (const id of [p.email, p.primaryCalendarId, ...(p.extraCalendarIds ?? [])]) if (id) taken.add(id.toLowerCase());
+  }
+  if (household?.oursCalendarId) taken.add(household.oursCalendarId.toLowerCase());
+  const out: Partial<Record<Role, UserProfile>> = { ...profiles };
+  const other = (r: Role) => profiles[r === 'A' ? 'B' : 'A']?.deadlinesCalendarId?.toLowerCase() ?? null;
+  for (const r of ROLES) {
+    const p = profiles[r];
+    const id = p?.deadlinesCalendarId?.toLowerCase();
+    if (p && id && (taken.has(id) || id === other(r))) out[r] = { ...p, deadlinesCalendarId: null };
+  }
+  return out;
+}
+
+function candidateOf(d: Extract<ReconcileAction, { type: 'delete' }>): DeleteCandidate {
+  return { calendarId: d.event.calendarId, eventId: d.event.id, summary: d.event.summary, taskId: d.taskId, recipient: d.recipient, reason: d.reason };
+}
 
 function messageOf(e: unknown): string {
   return e instanceof Error && e.message ? e.message : String(e);
@@ -204,8 +245,8 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
       calendarProblemsUntil.clear();
       writes = 0;
     }
-    const profiles = deps.getProfiles();
     const household = deps.getHousehold();
+    const profiles = safeDeadlineIds(deps.getProfiles(), household);
     const appUrl = deps.appUrl;
     const tasksById = new Map(tasks.map((t) => [t.id, t] as const));
     const roleOfCalendar = new Map<string, Role>();
@@ -321,7 +362,10 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
         failed(key);
         const kind = handleGoogleError(e, spec.calendarId, spec.recipient);
         err(spec.taskId, spec.recipient, messageOf(e));
-        if (kind === 'sharingRevoked' || kind === 'forbidden') return;
+        if (kind === 'sharingRevoked' || kind === 'forbidden') {
+          await markError(spec, calendarAccessMessage(spec.recipient, me, profiles));
+          return;
+        }
         if (kind === 'network' || kind === 'server' || kind === 'rateLimit') return;
         await markError(spec, messageOf(e));
       };
@@ -413,15 +457,21 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
         err(initial.taskId, initial.recipient, 'Too many deleted versions of this alert; will try again later.');
       };
 
+      /** Alerts on a calendar whose sharing was removed: say so on the row (not a silent "syncing"). */
+      const accessProblem = (calendarId: string) => report.calendarProblems?.find((p) => p.calendarId === calendarId && (p.kind === 'sharingRevoked' || p.kind === 'forbidden'));
+      const skipUnavailable = async (spec: AlertSpec) => {
+        if (accessProblem(spec.calendarId)) await markError(spec, calendarAccessMessage(spec.recipient, me, profiles));
+      };
+
       const deletes: Extract<ReconcileAction, { type: 'delete' }>[] = [];
       for (const action of plan) {
         switch (action.type) {
           case 'insert':
-            if (unavailable.has(action.spec.calendarId)) break;
+            if (unavailable.has(action.spec.calendarId)) { await skipUnavailable(action.spec); break; }
             await doInsert(action.spec);
             break;
           case 'patch': {
-            if (unavailable.has(action.spec.calendarId)) break;
+            if (unavailable.has(action.spec.calendarId)) { await skipUnavailable(action.spec); break; }
             const r = await doPatch(action.spec, action.event.id);
             if (r === 'gone') await doInsert(specWithVersion(action.spec, action.spec.version + 1));
             break;
@@ -447,7 +497,7 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
       if (deletes.length === 0) {
         cleanupPaused = false;
       } else if (cleanupPaused && !manual) {
-        report.paused = { orphanCount: deletes.length };
+        report.paused = { orphanCount: deletes.length, candidates: deletes.map(candidateOf) };
       } else {
         let processed = 0;
         let deleted = 0;
@@ -499,7 +549,7 @@ export function createReconciler(deps: ReconcilerDeps): Reconciler {
         }
         const remaining = deletes.length - processed;
         if (remaining > 0) {
-          report.paused = { orphanCount: remaining };
+          report.paused = { orphanCount: remaining, candidates: deletes.slice(processed).map(candidateOf) };
           if (!cleanupPaused) {
             await log({
               action: 'paused', taskId: null, recipient: null, eventId: null,

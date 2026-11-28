@@ -8,7 +8,7 @@
  */
 import { Button, Chip, Collapse, Group, SegmentedControl, Stack, Switch, Text, Title, UnstyledButton } from '@mantine/core';
 import { IconChevronDown, IconChevronRight, IconPlus, IconSettings, IconX } from '@tabler/icons-react';
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode, Fragment } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { ListId, Task } from '../../domain/types';
 import { SMART_FILTER_LABELS, smartFilter, type SmartFilter } from '../../domain/tasks';
@@ -39,7 +39,7 @@ function GroupHeader({ expanded, onToggle, children, count, level }: { expanded:
     <UnstyledButton
       onClick={onToggle}
       aria-expanded={expanded}
-      mih={level === 1 ? 44 : 36}
+      mih={44}
       pl={level === 1 ? 4 : 20}
       pr={8}
       style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', borderRadius: 6 }}
@@ -78,6 +78,8 @@ export function TodosPage() {
   const setList = useCallback((l: ListId) => {
     setListState(l);
     writeListPref(l);
+    // "Assigned to me" only means something on Ours (a personal list is all the owner's).
+    if (l !== 'ours') setFilter((f) => (f === 'assignedToMe' ? null : f));
   }, []);
   const setShowCompleted = (on: boolean) => {
     setShowCompletedState(on);
@@ -170,6 +172,30 @@ export function TodosPage() {
 
   const renderGroup = (g: TaskGroup) => {
     const key = `cat:${g.key}`;
+    // No direct to-dos: skip the parent-only header; each sub-category gets ONE header "💰 Money › Bills".
+    if (g.tasks.length === 0 && g.category && g.children.length > 0) {
+      const parent = g.category;
+      return (
+        <Fragment key={g.key}>
+          {g.children.map((sub) => {
+            const subKey = `cat:${sub.key}`;
+            const subExpanded = !collapsed.has(subKey);
+            return (
+              <section key={sub.key} aria-label={breadcrumbFor(sub.category.id)}>
+                <GroupHeader level={1} expanded={subExpanded} onToggle={() => toggleCollapsed(subKey)} count={sub.tasks.length}>
+                  {`${catLabel(parent)} › ${sub.category.emoji ? `${sub.category.emoji} ` : ''}${sub.category.name}`}
+                </GroupHeader>
+                <Collapse expanded={subExpanded}>
+                  <Stack gap={0}>
+                    {sub.tasks.map((t) => <TaskRow key={t.id} task={t} showBreadcrumb={false} pendingSync={pendingFor(t)} />)}
+                  </Stack>
+                </Collapse>
+              </section>
+            );
+          })}
+        </Fragment>
+      );
+    }
     const expanded = !collapsed.has(key);
     const title = g.category ? catLabel(g.category) : 'Uncategorised';
     return (
@@ -254,16 +280,17 @@ export function TodosPage() {
         size="md"
       />
 
-      <Group gap="xs" wrap="wrap" role="group" aria-label="Filters">
-        {FILTERS.map((f) => (
+      <Group gap="xs" wrap={desktop ? 'wrap' : 'nowrap'} role="group" aria-label="Filters" style={desktop ? undefined : { overflowX: 'auto', marginInline: -16, paddingInline: 16, scrollbarWidth: 'none' }}>
+        {FILTERS.filter((f) => f !== 'assignedToMe' || list === 'ours').map((f) => (
           <Chip
             key={f}
             checked={filter === f}
             onChange={() => setFilter((cur) => (cur === f ? null : f))}
             variant="outline"
             size="md"
+            styles={{ label: { height: 44, whiteSpace: 'nowrap' } }}
           >
-            {SMART_FILTER_LABELS[f]}
+            {f === 'assignedToMe' ? `Assigned to ${nameOf(myRole)}` : SMART_FILTER_LABELS[f]}
             {view.filterCounts[f] > 0 ? <Text span c="dimmed" fz={13} ml={6}>{view.filterCounts[f]}</Text> : null}
           </Chip>
         ))}
@@ -332,7 +359,8 @@ export function TodosPage() {
             checked={showCompleted}
             onChange={(e) => setShowCompleted(e.currentTarget.checked)}
             label="Show completed (last 30 days)"
-            size="md"
+            size="lg"
+            styles={{ body: { minHeight: 44, alignItems: 'center' }, labelWrapper: { justifyContent: 'center' } }}
           />
           {showCompleted ? (
             view.completed.length > 0 ? (

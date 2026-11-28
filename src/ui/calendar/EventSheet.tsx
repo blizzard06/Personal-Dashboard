@@ -1,11 +1,11 @@
 /**
  * Event sheet: view / create / share. OWNER: ui-calendar-builder (props are a cross-builder contract).
  * Hosted ONCE by layout/EditorHost; open with useEditors().openEventSheet(request).
- * - view: details as plain text. My own and Ours events: Edit, Share with <Partner> (own personal
+ * - view: details as plain text. My own and Ours events: Edit, Show in Ours… (own personal
  *   events), Delete (with Undo). The partner's personal events are read-only with
  *   "Open in Google Calendar". Private events show "Private (details hidden)".
  * - create: title, calendar (<my name> / Ours), date, time or all-day, location, notes.
- * - share: the "Share with <Partner>" options (ShareSheet).
+ * - share: the "Show in Ours" options (ShareSheet).
  * The panels mount only while the sheet is open, so the calendar is not fetched in the background.
  */
 import { Alert, Button, Divider, Group, Stack, Text } from '@mantine/core';
@@ -47,38 +47,53 @@ export function isEditableBy(m: MergedEvent, me: Role | null): boolean {
 }
 
 export function EventSheet({ opened, request, onClose }: EventSheetProps) {
-  const { nameOf, partnerRole } = useProfiles();
   // Stage is tied to the request it was chosen for, so a new request starts fresh.
   const [stageFor, setStageFor] = useState<{ req: EventSheetRequest | null; stage: Stage }>({ req: null, stage: 'details' });
   const stage = stageFor.req === request ? stageFor.stage : initialStage(request);
   const setStage = (s: Stage) => setStageFor({ req: request, stage: s });
-  const partner = partnerRole ? nameOf(partnerRole) : 'your partner';
+  const [dirty, setDirty] = useState(false);
 
   let title: string;
   if (stage === 'create') title = 'New event';
-  else if (stage === 'share') title = `Share with ${partner}`;
+  else if (stage === 'share') title = request?.mode === 'view' ? `Show “${eventTitle(request.merged.event)}” in Ours` : 'Show in Ours';
   else if (stage === 'edit') title = 'Edit event';
   else title = request?.mode === 'view' ? eventTitle(request.merged.event) : 'Event';
 
   return (
-    <ResponsiveSheet opened={opened} onClose={onClose} title={<Text fw={600} lineClamp={2} className="duo-plain-text">{title}</Text>}>
-      {opened && request ? <SheetBody request={request} stage={stage} setStage={setStage} onClose={onClose} /> : null}
+    <ResponsiveSheet
+      opened={opened}
+      onClose={() => { setDirty(false); onClose(); }}
+      title={<Text fw={600} lineClamp={2} className="duo-plain-text">{title}</Text>}
+      dirty={opened && dirty && (stage === 'create' || stage === 'edit')}
+      discardTitle={stage === 'create' ? 'Discard this event?' : 'Discard your changes to this event?'}
+    >
+      {opened && request ? <SheetBody request={request} stage={stage} setStage={setStage} onClose={onClose} onDirtyChange={setDirty} /> : null}
     </ResponsiveSheet>
   );
 }
 
-function SheetBody({ request, stage, setStage, onClose }: { request: EventSheetRequest; stage: Stage; setStage: (s: Stage) => void; onClose: () => void }) {
+/** The copy on my own calendar when there is a readable one (share / edit / delete act on it). */
+export function myCopyOf(m: MergedEvent, me: Role | null): CalEvent {
+  if (!me || m.event.source === 'ours' || m.event.source === me) return m.event;
+  return m.copies?.find((c) => c.source === me && !c.isPrivateHidden) ?? m.event;
+}
+
+function SheetBody({ request, stage, setStage, onClose, onDirtyChange }: { request: EventSheetRequest; stage: Stage; setStage: (s: Stage) => void; onClose: () => void; onDirtyChange: (d: boolean) => void }) {
   const { timeZone, merged: allMerged } = useCalendar();
+  const { myRole } = useProfiles();
   if (request.mode === 'create') {
     const zone = timeZone || browserTimeZone();
     const d = request.defaults ?? {};
     const initial = defaultEventForm({ date: d.date ?? todayISO(zone), time: d.time, allDay: d.allDay, target: d.target, nowTime: d.date ? undefined : nowHHmm(zone) });
-    return <EventFormPanel initial={initial} onDone={onClose} onCancel={onClose} />;
+    return <EventFormPanel initial={initial} onDone={onClose} onCancel={onClose} onDirtyChange={onDirtyChange} />;
   }
-  const event: CalEvent = request.mode === 'view' ? request.merged.event : request.event;
-  // Shown-in-Ours: prefer the merged row (it knows the series flag), else the instance flag.
-  const merged = request.mode === 'view' ? request.merged : allMerged.find((m) => m.event.calendarId === event.calendarId && m.event.id === event.id);
-  const shownInOurs = merged ? merged.inOurs && merged.event.source !== 'ours' : effectiveShowOnShared(event, undefined);
+  const event: CalEvent = request.mode === 'view' ? myCopyOf(request.merged, myRole) : request.event;
+  // Shown-in-Ours: MY copy's effective flag (the merged row knows the series flag), else the
+  // instance flag. A flag on the partner's copy is theirs to undo, not mine.
+  const merged = request.mode === 'view' ? request.merged : allMerged.find((m) => (m.copies ?? [m.event]).some((c) => c.calendarId === event.calendarId && c.id === event.id));
+  const shownInOurs = merged
+    ? merged.event.source !== 'ours' && (merged.flaggedBy ? myRole != null && merged.flaggedBy.includes(myRole) : merged.inOurs)
+    : effectiveShowOnShared(event, undefined);
 
   if (stage === 'share') {
     return (
@@ -91,10 +106,11 @@ function SheetBody({ request, stage, setStage, onClose }: { request: EventSheetR
     );
   }
   if (stage === 'edit' && request.mode === 'view') {
-    return <EventFormPanel initial={formFromEvent(event, timeZone)} editing={event} onDone={onClose} onCancel={() => setStage('details')} />;
+    return <EventFormPanel initial={formFromEvent(event, timeZone)} editing={event} onDone={onClose} onCancel={() => setStage('details')} onDirtyChange={onDirtyChange} />;
   }
   if (request.mode !== 'view') return null;
-  return <EventDetails merged={request.merged} timeZone={timeZone} shownInOurs={shownInOurs} onEdit={() => setStage('edit')} onShare={() => setStage('share')} onClose={onClose} />;
+  const mineMerged = event === request.merged.event ? request.merged : { ...request.merged, event };
+  return <EventDetails merged={mineMerged} timeZone={timeZone} shownInOurs={shownInOurs} onEdit={() => setStage('edit')} onShare={() => setStage('share')} onClose={onClose} />;
 }
 
 interface EventDetailsProps {
@@ -140,6 +156,7 @@ function EventDetails({ merged, timeZone, shownInOurs, onEdit, onShare, onClose 
           {calendarLabel(e.source, nameOf)}
           {merged.people.length > 1 ? ` · on both of your calendars` : ''}
           {shownInOurs ? ' · Shown in Ours' : ''}
+          {!shownInOurs && e.source !== 'ours' && merged.flaggedBy?.some((r) => r !== myRole) ? ` · Shown in Ours by ${partner}` : ''}
         </Text>
       </Group>
 
@@ -182,16 +199,16 @@ function EventDetails({ merged, timeZone, shownInOurs, onEdit, onShare, onClose 
       <Divider />
       <Stack gap="xs">
         {editable && !longTimed ? (
-          <Button variant="light" leftSection={<IconPencil size={18} />} onClick={onEdit} mih={44} justify="flex-start">
+          <Button variant="default" leftSection={<IconPencil size={18} />} onClick={onEdit} mih={44} justify="flex-start">
             {e.recurringEventId ? 'Edit this event' : 'Edit event'}
           </Button>
         ) : null}
         {mineToShare ? (
           <Button variant="light" leftSection={<IconShare size={18} />} onClick={onShare} mih={44} justify="flex-start">
-            {`Share with ${partner}`}
+            {shownInOurs ? 'Stop showing in Ours…' : 'Show in Ours…'}
           </Button>
         ) : null}
-        {link ? (
+        {link && !e.isPrivateHidden ? (
           <Button
             component="a"
             href={link}

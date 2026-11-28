@@ -10,6 +10,14 @@ describe('App auth gate', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Today' })).toBeInTheDocument();
     expect(screen.getByText(/Demo mode — example data/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Add a to-do or event/ })).toBeInTheDocument();
+    expect(document.title).toBe('Today · Duo');
+  });
+
+  it('names every page in the document title', async () => {
+    const { titleForPath } = await import('./App');
+    expect(titleForPath('/calendar')).toBe('Calendar · Duo');
+    expect(titleForPath('/setup')).toBe('Setup & Health · Duo');
+    expect(titleForPath('/nope')).toBe('Page not found · Duo');
   });
 
   it('shows sign-in when signed out', async () => {

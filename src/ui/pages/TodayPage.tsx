@@ -32,7 +32,11 @@ import { LoadCalendarPlaceholder } from '../calendar/LoadCalendarPlaceholder';
 import { eventsOnDay } from '../calendar/calendarUi';
 import { eventRef, usePendingDeletes } from '../calendar/pendingDeletes';
 import { useNow } from '../calendar/useToday';
+import { usePendingSync } from '../todos/hooks';
 import { v } from '../theme';
+
+/** Today's events come first (the owners use the dashboard instead of the Calendar app); capped. */
+const EVENTS_CAP = 4;
 
 function SectionTitle({ children, count, tone, icon }: { children: ReactNode; count?: number; tone?: 'danger'; icon?: ReactNode }) {
   return (
@@ -46,13 +50,13 @@ function SectionTitle({ children, count, tone, icon }: { children: ReactNode; co
   );
 }
 
-function TaskSection({ title, tasks, tone, pendingSync, icon }: { title: string; tasks: Task[]; tone?: 'danger'; pendingSync: boolean; icon?: ReactNode }) {
+function TaskSection({ title, tasks, tone, pendingFor, icon }: { title: string; tasks: Task[]; tone?: 'danger'; pendingFor: (t: Task) => boolean; icon?: ReactNode }) {
   if (tasks.length === 0) return null;
   return (
     <section aria-label={title}>
       <SectionTitle count={tasks.length} tone={tone} icon={icon}>{title}</SectionTitle>
       <Stack gap={2}>
-        {tasks.map((t) => <TaskRow key={t.id} task={t} showList showBreadcrumb pendingSync={pendingSync} />)}
+        {tasks.map((t) => <TaskRow key={t.id} task={t} showList showBreadcrumb pendingSync={pendingFor(t)} />)}
       </Stack>
     </section>
   );
@@ -69,6 +73,9 @@ export function TodayPage() {
   const zone = safeTimeZone(me?.timeZone ?? cal.timeZone);
   const today = todayISO(zone, now);
   const [partnerOpen, setPartnerOpen] = useState(false);
+  const [allEvents, setAllEvents] = useState(false);
+  // Per row: only to-dos with an unacknowledged write show "Not synced yet".
+  const pendingFor = usePendingSync(meta);
 
   const grouped = useMemo((): { groups: TodayGroups | null; error: Error | null } => {
     if (!myRole) return { groups: null, error: null };
@@ -98,6 +105,40 @@ export function TodayPage() {
         <Text c="dimmed" size="sm">{dayjs.utc(today).format('dddd D MMMM')}</Text>
       </Stack>
 
+      <section aria-label="Today’s events">
+        <Group justify="space-between" align="center" wrap="nowrap">
+          <SectionTitle icon={<IconCalendarEvent size={18} aria-hidden="true" color={v('text-muted')} />} count={cal.needsToken ? undefined : todaysEvents.length}>
+            Today’s events
+          </SectionTitle>
+          <Anchor component={Link} to="/calendar" size="sm">Open calendar</Anchor>
+        </Group>
+        {cal.needsToken ? (
+          <LoadCalendarPlaceholder compact connect={cal.connect} />
+        ) : cal.status === 'error' ? (
+          <ErrorCard
+            title="Couldn’t load today’s events"
+            message={`${cal.error ? userMessageFor(cal.error) : 'Something went wrong.'} Check your connection, then try again.`}
+            onRetry={() => void cal.refetch()}
+          />
+        ) : cal.status === 'loading' || (cal.status === 'idle' && !cal.lastLoadedAt) ? (
+          <ListSkeleton rows={2} label="Loading today’s events" />
+        ) : todaysEvents.length === 0 ? (
+          <Group justify="space-between" wrap="wrap" gap="sm" py="xs">
+            <Text size="sm" c="dimmed">No events today.</Text>
+            <Button variant="subtle" size="sm" mih={44} onClick={() => openEventSheet({ mode: 'create', defaults: { date: today } })}>Add an event</Button>
+          </Group>
+        ) : (
+          <Stack gap={2}>
+            {(allEvents ? todaysEvents : todaysEvents.slice(0, EVENTS_CAP)).map((m) => <EventRow key={m.key} merged={m} timeZone={cal.timeZone} onOpen={openEvent} />)}
+            {todaysEvents.length > EVENTS_CAP ? (
+              <Button variant="subtle" size="sm" mih={44} onClick={() => setAllEvents((a) => !a)} style={{ alignSelf: 'flex-start' }}>
+                {allEvents ? 'Show fewer' : `Show all ${todaysEvents.length}`}
+              </Button>
+            ) : null}
+          </Stack>
+        )}
+      </section>
+
       {!online ? <OfflineCard /> : null}
       {partnerWaiting ? (
         <WaitingForPartnerCard partnerName={partnerName}>
@@ -117,9 +158,9 @@ export function TodayPage() {
           />
         ) : g ? (
           <>
-            <TaskSection title="Overdue" tasks={g.overdue} tone="danger" pendingSync={meta.hasPendingWrites} icon={<IconAlertCircle size={18} color={v('danger')} aria-hidden="true" />} />
-            <TaskSection title="Due today" tasks={g.dueToday} pendingSync={meta.hasPendingWrites} />
-            <TaskSection title="Next 7 days" tasks={g.next7} pendingSync={meta.hasPendingWrites} />
+            <TaskSection title="Overdue" tasks={g.overdue} tone="danger" pendingFor={pendingFor} icon={<IconAlertCircle size={18} color={v('danger')} aria-hidden="true" />} />
+            <TaskSection title="Due today" tasks={g.dueToday} pendingFor={pendingFor} />
+            <TaskSection title="Next 7 days" tasks={g.next7} pendingFor={pendingFor} />
             {nothingMine ? (
               <EmptyState
                 icon={<IconCircleCheck size={28} />}
@@ -142,7 +183,7 @@ export function TodayPage() {
                 </UnstyledButton>
                 <Collapse expanded={partnerOpen} id="partner-overdue">
                   <Stack gap={2}>
-                    {g.partnerOverdue.map((t) => <TaskRow key={t.id} task={t} showList showBreadcrumb pendingSync={meta.hasPendingWrites} />)}
+                    {g.partnerOverdue.map((t) => <TaskRow key={t.id} task={t} showList showBreadcrumb pendingSync={pendingFor(t)} />)}
                   </Stack>
                 </Collapse>
               </section>
@@ -151,34 +192,6 @@ export function TodayPage() {
         ) : null}
       </Stack>
 
-      <section aria-label="Today’s events">
-        <Group justify="space-between" align="center" wrap="nowrap">
-          <SectionTitle icon={<IconCalendarEvent size={18} aria-hidden="true" color={v('text-muted')} />} count={cal.needsToken ? undefined : todaysEvents.length}>
-            Today’s events
-          </SectionTitle>
-          <Anchor component={Link} to="/calendar" size="sm">Open calendar</Anchor>
-        </Group>
-        {cal.needsToken ? (
-          <LoadCalendarPlaceholder connect={cal.connect} detail="Tap Load calendar to see today’s events from both calendars and Ours." />
-        ) : cal.status === 'error' ? (
-          <ErrorCard
-            title="Couldn’t load today’s events"
-            message={`${cal.error ? userMessageFor(cal.error) : 'Something went wrong.'} Check your connection, then try again.`}
-            onRetry={() => void cal.refetch()}
-          />
-        ) : cal.status === 'loading' || (cal.status === 'idle' && !cal.lastLoadedAt) ? (
-          <ListSkeleton rows={2} label="Loading today’s events" />
-        ) : todaysEvents.length === 0 ? (
-          <Group justify="space-between" wrap="wrap" gap="sm" py="xs">
-            <Text size="sm" c="dimmed">No events today.</Text>
-            <Button variant="subtle" size="sm" mih={44} onClick={() => openEventSheet({ mode: 'create', defaults: { date: today } })}>Add an event</Button>
-          </Group>
-        ) : (
-          <Stack gap={2}>
-            {todaysEvents.map((m) => <EventRow key={m.key} merged={m} timeZone={cal.timeZone} onOpen={openEvent} />)}
-          </Stack>
-        )}
-      </section>
     </Stack>
   );
 }

@@ -98,10 +98,11 @@ export function createFakeBackend(seed: FakeSeed = {}): Backend & { emit: () => 
   const tokL = new Set<() => void>();
   const tokens: TokenBroker = {
     hasToken: (set: GoogleScopeSet) => SCOPES[set].every((s) => granted.has(s)),
-    getToken: async (set, { interactive }) => {
-      if (!SCOPES[set].every((s) => granted.has(s))) {
+    getToken: async (set, { interactive, alsoFor = [] }) => {
+      const sets = [set, ...alsoFor];
+      if (!sets.every((x) => SCOPES[x].every((s) => granted.has(s)))) {
         if (!interactive) throw new Error('no token');
-        SCOPES[set].forEach((s) => granted.add(s));
+        sets.forEach((x) => SCOPES[x].forEach((s) => granted.add(s)));
         tokL.forEach((f) => f());
       }
       return `fake-token-${set}`;
@@ -129,6 +130,7 @@ export function createFakeBackend(seed: FakeSeed = {}): Backend & { emit: () => 
   const drive: DriveClient = {
     ensureOwnFolder: async () => 'folder-1',
     ensureSubfolder: async (_parentId, name) => `folder-1-${name}`,
+    findSubfolder: async (_parentId, name) => `folder-1-${name}`,
     shareWithReader: async () => {},
     upload: async (file, o) => ({ id: crypto.randomUUID(), name: o.name || file.name, webViewLink: 'https://drive.google.com/file/d/x/view', size: file.size }),
     listPermissions: async () => [],

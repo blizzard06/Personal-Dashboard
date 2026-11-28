@@ -238,13 +238,16 @@ describe('reconciler: safe deletion', () => {
 
     const r1 = await run();
     expect(r1.deleted).toBe(10);
-    expect(r1.paused).toEqual({ orphanCount: 2 });
+    expect(r1.paused).toMatchObject({ orphanCount: 2 });
+    // What a resumed run would remove is listed for the person to check first.
+    expect(r1.paused?.candidates).toHaveLength(2);
+    expect(r1.paused?.candidates?.[0]).toMatchObject({ reason: expect.any(String), summary: expect.stringMatching(/^Due: /) });
     expect(store.logs.filter((l) => l.action === 'paused')).toHaveLength(1);
     expect(calendar.live()).toHaveLength(2);
 
     const r2 = await run();
     expect(r2.deleted).toBe(0);
-    expect(r2.paused).toEqual({ orphanCount: 2 });
+    expect(r2.paused).toMatchObject({ orphanCount: 2 });
     expect(store.logs.filter((l) => l.action === 'paused')).toHaveLength(1);
 
     const r3 = await run({ manual: true });
@@ -337,6 +340,15 @@ describe('reconciler: errors and loop breakers', () => {
     expect((await run()).inserted).toBe(2);
   });
 
+  it('marks the alert error with what to do when the partner stopped sharing their Deadlines calendar', async () => {
+    const t = task();
+    const { store, calendar, run } = setup([t]);
+    calendar.revoke(CAL_B);
+    await run();
+    expect(store.get(t.id).alerts.B).toMatchObject({ state: 'error', lastError: expect.stringMatching(/isn't shared with you any more.*Make changes to events/) });
+    expect(store.get(t.id).alerts.A?.state).toBe('ok');
+  });
+
   it('a calendar whose sharing was removed is skipped and reported; the other calendar still works', async () => {
     const t = task();
     const { calendar, run } = setup([t]);
@@ -415,5 +427,23 @@ describe('reconciler: mutex', () => {
     expect(reports).toEqual([1, 1]);
     expect(rec.isRunning()).toBe(false);
     expect(rec.lastReport()).toBe(r3);
+  });
+});
+
+describe('reconciler: Deadlines calendar ids are checked', () => {
+  it("refuses a Deadlines id that points at someone's primary or the Ours calendar", async () => {
+    const { safeDeadlineIds } = await import('../reconciler');
+    const base = (role: 'A' | 'B', patch: Record<string, unknown>) => ({
+      uid: role, role, email: role === 'A' ? 'asha@example.com' : 'ben@example.com', primaryCalendarId: role === 'A' ? 'asha@example.com' : 'ben@example.com',
+      extraCalendarIds: [], deadlinesCalendarId: null, ...patch,
+    }) as unknown as import('../../domain/types').UserProfile;
+    const out = safeDeadlineIds(
+      { A: base('A', { deadlinesCalendarId: 'dl-a@group.calendar.google.com' }), B: base('B', { deadlinesCalendarId: 'asha@example.com' }) },
+      { oursCalendarId: 'ours@group.calendar.google.com' } as unknown as import('../../domain/types').Household,
+    );
+    expect(out.A?.deadlinesCalendarId).toBe('dl-a@group.calendar.google.com');
+    expect(out.B?.deadlinesCalendarId).toBeNull();
+    const ours = safeDeadlineIds({ A: base('A', { deadlinesCalendarId: 'ours@group.calendar.google.com' }) }, { oursCalendarId: 'ours@group.calendar.google.com' } as unknown as import('../../domain/types').Household);
+    expect(ours.A?.deadlinesCalendarId).toBeNull();
   });
 });

@@ -13,13 +13,20 @@ one hour a month on maintenance.
 | Each person's own calendars and Deadlines calendar | Google Calendar, that person's account | Each person |
 | Documents and ID scans | Google Drive, "Documents · Name" (IDs in its "IDs" subfolder) | The person who uploaded them |
 | Alert events | Each person's Deadlines calendar | Rebuilt by the app from the to-dos, safe to lose |
-| Google sign-in tokens | Phone memory only, never stored | — |
+| Google Calendar / Drive access tokens | Phone memory only, never stored | — |
+| Firebase sign-in (refresh token) | The browser's IndexedDB on each signed-in device, until Sign out | Each person |
+| Offline copy of to-dos, categories, document index, profiles | The browser's IndexedDB (Firestore cache) on each signed-in device; wiped by Sign out | Each person |
 | Code | GitHub repository | A (B as collaborator) |
 
 The app keeps no ID numbers, no file contents and no calendar events in Firestore. Exports
 contain no tokens.
 
 ## Lost or stolen phone
+
+A lost phone that is still signed in holds the Firestore offline copy (to-do and document
+titles, notes, "If it's lost or stolen" notes, links, both profiles) and the Firebase sign-in, so
+someone who unlocks it can read them. Signing out on the phone would wipe that copy, but you can't
+reach it, so steps 1–3 are what protect you:
 
 Do this from another device as soon as you can:
 

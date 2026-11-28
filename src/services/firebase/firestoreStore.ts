@@ -268,7 +268,11 @@ export function createFirestoreStore(h: FirebaseHandles, auth: AuthService): Dat
       return watch(query(collection(db, C.tasks), where('deletedAt', '==', null)), (snap) => {
         const tasks = snap.docs.map((d) => withId<Task>(d));
         taskCache = tasks;
-        const meta: SnapshotMeta = { fromCache: snap.metadata.fromCache, hasPendingWrites: snap.metadata.hasPendingWrites };
+        const meta: SnapshotMeta = {
+          fromCache: snap.metadata.fromCache,
+          hasPendingWrites: snap.metadata.hasPendingWrites,
+          pendingIds: snap.docs.filter((d) => d.metadata.hasPendingWrites).map((d) => d.id),
+        };
         cb(tasks, meta);
       }, onError, true);
     },
@@ -285,6 +289,15 @@ export function createFirestoreStore(h: FirebaseHandles, auth: AuthService): Dat
     async createTask(input) {
       const s = session();
       const task = buildTask(input, s.role, now(), taskCache);
+      if (task.sourceDocId != null) {
+        // A renewal to-do is created together with its document's link to it (one batch): the
+        // rules only accept a renewal on the partner's list when the document holds this task id.
+        const b = writeBatch(db);
+        b.set(ref(C.tasks, task.id), task);
+        b.update(ref(C.documents, task.sourceDocId), { renewalTaskId: task.id, updatedAt: task.createdAt });
+        await commit(b.commit());
+        return task;
+      }
       await commit(setDoc(ref(C.tasks, task.id), task));
       return task;
     },

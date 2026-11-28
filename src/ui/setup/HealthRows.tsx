@@ -9,8 +9,8 @@ import type { HealthRow, HealthState } from './healthChecks';
 import { v } from '../theme';
 
 const STATE_META: Record<HealthState, { label: string; color: string; Icon: ComponentType<{ size?: number; stroke?: number }> }> = {
-  green: { label: 'OK', color: 'var(--mantine-color-green-7)', Icon: IconCircleCheck },
-  amber: { label: 'Check', color: v('warning'), Icon: IconAlertTriangle },
+  green: { label: 'OK', color: v('success'), Icon: IconCircleCheck },
+  amber: { label: 'Due', color: v('warning'), Icon: IconAlertTriangle },
   red: { label: 'Needs fixing', color: v('danger'), Icon: IconCircleX },
   unknown: { label: 'Not checked', color: v('text-muted'), Icon: IconCircleDashed },
 };
@@ -52,7 +52,7 @@ function Row({ row, onAction, busy }: { row: HealthRow; onAction: (row: HealthRo
                 onClick={() => setUserOpen(!open)}
                 aria-expanded={open}
                 aria-controls={fixId}
-                mih={36}
+                mih={44}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: v('accent'), fontSize: 14 }}
               >
                 {open ? <IconChevronDown size={16} aria-hidden="true" /> : <IconChevronRight size={16} aria-hidden="true" />}
@@ -70,11 +70,11 @@ function Row({ row, onAction, busy }: { row: HealthRow; onAction: (row: HealthRo
           ) : null}
           {row.action && row.state !== 'green' ? (
             <Group mt={4}>
-              <Button size="xs" mih={36} variant="light" loading={busy} onClick={() => onAction(row)}>{ACTION_LABELS[row.action]}</Button>
+              <Button size="sm" mih={44} variant="light" loading={busy} onClick={() => onAction(row)}>{ACTION_LABELS[row.action]}</Button>
             </Group>
           ) : row.action === 'write-test' ? (
             <Group mt={4}>
-              <Button size="xs" mih={36} variant="subtle" loading={busy} onClick={() => onAction(row)}>Run again</Button>
+              <Button size="sm" mih={44} variant="subtle" loading={busy} onClick={() => onAction(row)}>Run again</Button>
             </Group>
           ) : null}
         </Stack>

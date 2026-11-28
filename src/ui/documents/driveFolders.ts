@@ -9,7 +9,6 @@
 import type { DriveClient } from '../../services/backend';
 import type { Role, UserProfile } from '../../domain/types';
 import { ownFolderName } from '../../domain/documents';
-import { config } from '../../config';
 
 export const IDS_SUBFOLDER_NAME = 'IDs';
 
@@ -17,12 +16,19 @@ export function canDeleteDriveFiles(drive: DriveClient): boolean {
   return typeof drive.deleteFile === 'function';
 }
 
-export async function deleteDriveFile(drive: DriveClient, fileId: string): Promise<void> {
-  await drive.deleteFile(fileId);
+/** ID scans are deleted for good (a trashed copy keeps its sharing for 30 days); others go to the bin. */
+export async function deleteDriveFile(drive: DriveClient, fileId: string, opts?: { permanent?: boolean }): Promise<void> {
+  await drive.deleteFile(fileId, opts);
 }
 
 export function supportsIdsSubfolder(drive: DriveClient): boolean {
   return typeof drive.ensureSubfolder === 'function';
+}
+
+/** The IDs subfolder id if it exists (never creates one: for health checks). */
+export async function findIdsFolderId(drive: DriveClient, parentId: string): Promise<string | null> {
+  if (typeof drive.findSubfolder !== 'function') return null;
+  return drive.findSubfolder(parentId, IDS_SUBFOLDER_NAME);
 }
 
 /** The IDs subfolder id (find-or-create, idempotent). */
@@ -31,11 +37,14 @@ export async function idsFolderIdOf(drive: DriveClient, parentId: string): Promi
   return drive.ensureSubfolder(parentId, IDS_SUBFOLDER_NAME);
 }
 
-/** Partner's email: their profile, else the allowlist entry for their role. */
+/**
+ * Partner's email from their profile. (The bundle carries only hashes of the allowlist, so before
+ * the partner's first sign-in there is no address; the folder is shared on the next upload.)
+ */
 export function partnerEmailFor(partnerRole: Role | null, partner: UserProfile | null): string | null {
   if (partner?.email) return partner.email;
-  if (!partnerRole) return null;
-  return config.allowedEmails[partnerRole === 'A' ? 0 : 1] ?? null;
+  void partnerRole;
+  return null;
 }
 
 export interface FolderResult {

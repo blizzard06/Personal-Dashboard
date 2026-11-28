@@ -1,8 +1,10 @@
 /**
  * App shell. OWNER: ui-calendar-builder.
- * Phone: header (app name, DemoPill, avatar), StatusSlot, page (its own h1), bottom tabs (≥44px), floating "+".
+ * Phone: header (app name, DemoPill, avatar), StatusSlot, page (its own h1), bottom tabs (≥44px)
+ * with "+" as the raised centre item (Today, Calendar, +, To-dos, Docs), so it never covers content.
  * Desktop ≥900px: left sidebar with the same items (+ the two-level category tree under To-dos),
- * no bottom tabs. A "Skip to content" link comes first for keyboard users.
+ * "+ New" in the header, no bottom tabs. The sidebar is not rendered at all on phones (no hidden
+ * focus stops). A "Skip to content" link comes first for keyboard users.
  */
 import { AppShell, Group, NavLink, ScrollArea, Stack, Text, UnstyledButton } from '@mantine/core';
 import { Link, NavLink as RouterNavLink, Outlet, useLocation, useSearchParams } from 'react-router-dom';
@@ -64,7 +66,7 @@ export function AppLayout() {
   return (
     <AppShell
       header={{ height: 56 }}
-      navbar={{ width: 248, breakpoint: '56.25em', collapsed: { mobile: true } }}
+      navbar={desktop ? { width: 248, breakpoint: '56.25em' } : undefined}
       footer={{ height: TAB_BAR_HEIGHT, collapsed: desktop }}
       padding="md"
     >
@@ -75,12 +77,14 @@ export function AppLayout() {
           <Text fw={600} size="lg" component="span" style={{ flexShrink: 0 }}>{desktop ? 'Duo Dashboard' : 'Duo'}</Text>
           <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
             <DemoPill compact={!desktop} />
+            {desktop && showFab ? <Fab variant="header" /> : null}
             <AvatarMenu />
           </Group>
         </Group>
       </AppShell.Header>
 
-      <AppShell.Navbar p="sm" style={{ background: v('surface-muted'), borderRight: `1px solid ${v('border')}` }} component="nav" aria-label="Main">
+      {desktop ? (
+      <AppShell.Navbar p="sm" style={{ background: v('surface-muted'), borderRight: `1px solid ${v('border')}` }} component="nav" aria-label="Main" className="duo-nav">
         <ScrollArea type="auto" style={{ flex: 1 }}>
           {NAV_ITEMS.map((item) => (
             <div key={item.to}>
@@ -99,9 +103,10 @@ export function AppLayout() {
           ))}
         </ScrollArea>
       </AppShell.Navbar>
+      ) : null}
 
       <AppShell.Main>
-        <Stack gap="sm" maw={960} mx="auto" pb={96 /* room to scroll the last row clear of the floating "+" */} id="main-content" tabIndex={-1} style={{ outline: 'none' }}>
+        <Stack gap="sm" maw={960} mx="auto" pb="md" id="main-content" tabIndex={-1} style={{ outline: 'none' }}>
           <StatusSlot />
           <Outlet />
         </Stack>
@@ -110,13 +115,13 @@ export function AppLayout() {
       {!desktop ? (
         <AppShell.Footer
           component="nav"
-          aria-label="Main"
+          aria-label="Tabs"
           style={{ borderTop: `1px solid ${v('border')}`, background: v('surface'), paddingBottom: 'env(safe-area-inset-bottom)' }}
         >
           <Group h={TAB_BAR_HEIGHT} grow gap={0} wrap="nowrap">
-            {NAV_ITEMS.map((item) => {
+            {NAV_ITEMS.flatMap((item, i) => {
               const active = isActive(pathname, item.to);
-              return (
+              const tab = (
                 <UnstyledButton
                   key={item.to}
                   component={RouterNavLink}
@@ -132,12 +137,13 @@ export function AppLayout() {
                   <Text size="xs" fw={active ? 600 : 400} c="inherit">{item.label}</Text>
                 </UnstyledButton>
               );
+              // "+" sits in the middle of the bar (after Calendar).
+              return i === 1 ? [tab, <div key="add" className="duo-tab duo-tab-addslot"><Fab variant="tab" /></div>] : [tab];
             })}
           </Group>
         </AppShell.Footer>
       ) : null}
 
-      {showFab ? <Fab bottomOffset={desktop ? '24px' : `calc(${TAB_BAR_HEIGHT + 16}px + env(safe-area-inset-bottom))`} /> : null}
       <EditorHost />
     </AppShell>
   );

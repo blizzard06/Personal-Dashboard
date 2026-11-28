@@ -1,22 +1,24 @@
-/** Floating "+" → To-do or Event. Dispatches via useEditors().quickAdd (route handlers can override). */
-import { ActionIcon, Menu } from '@mantine/core';
+/**
+ * "+" → To-do or Event. Dispatches via useEditors().quickAdd (route handlers can override).
+ * Never floats over content: on phones it is the raised centre item of the tab bar
+ * (variant 'tab'); on desktop a "+ New" button in the header next to the avatar ('header').
+ */
+import { ActionIcon, Button, Menu } from '@mantine/core';
 import { IconCalendarEvent, IconPlus, IconSquareCheck } from '@tabler/icons-react';
 import { useEditors } from '../../state/editors';
 
-export function Fab({ bottomOffset }: { bottomOffset: string }) {
+export function Fab({ variant }: { variant: 'tab' | 'header' }) {
   const { quickAdd } = useEditors();
   return (
-    <Menu position="top-end" offset={8} withinPortal>
+    <Menu position={variant === 'tab' ? 'top' : 'bottom-end'} offset={8} withinPortal>
       <Menu.Target>
-        <ActionIcon
-          size={56}
-          radius="xl"
-          variant="filled"
-          aria-label="Add a to-do or event"
-          style={{ position: 'fixed', right: 16, bottom: bottomOffset, zIndex: 150, boxShadow: 'var(--mantine-shadow-md)' }}
-        >
-          <IconPlus size={26} />
-        </ActionIcon>
+        {variant === 'tab' ? (
+          <ActionIcon size={52} radius="xl" variant="filled" aria-label="Add a to-do or event" className="duo-tab-add">
+            <IconPlus size={26} />
+          </ActionIcon>
+        ) : (
+          <Button leftSection={<IconPlus size={18} />} mih={40} variant="filled" aria-label="New to-do or event">New</Button>
+        )}
       </Menu.Target>
       <Menu.Dropdown>
         <Menu.Item leftSection={<IconSquareCheck size={18} />} onClick={() => quickAdd('task')} mih={44}>To-do</Menu.Item>

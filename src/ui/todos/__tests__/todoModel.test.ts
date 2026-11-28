@@ -154,3 +154,21 @@ describe('taskPatch', () => {
       .toEqual({ title: 'Call mum', assignees: ['A'], dueDate: null, dueTime: null });
   });
 });
+
+describe('no-time reminder note (per assignee)', () => {
+  it("uses the assignee's own default time and zone, not mine", async () => {
+    const { assigneeAlertTimes, noTimeNote } = await import('../todoModel');
+    const nameOf = (r: 'A' | 'B') => (r === 'A' ? 'Asha' : 'Ben');
+    const byRole = {
+      A: { defaultAlertTime: '09:00', timeZone: 'Europe/London' },
+      B: { defaultAlertTime: '07:30', timeZone: 'America/New_York' },
+    };
+    const onlyBen = assigneeAlertTimes(['B'], byRole, 'Europe/London');
+    expect(onlyBen).toEqual([{ role: 'B', time: '07:30', zone: 'America/New_York' }]);
+    expect(noTimeNote(onlyBen, 'A', 'Europe/London', nameOf)).toBe("No time set, so Ben's reminder comes at 07:30 (Ben's time) on the day.");
+    const both = assigneeAlertTimes(['A', 'B'], byRole, 'Europe/London');
+    expect(noTimeNote(both, 'A', 'Europe/London', nameOf)).toBe("No time set: you at 09:00, Ben at 07:30 (Ben's time) on the day.");
+    const mine = assigneeAlertTimes(['A'], byRole, 'Europe/London');
+    expect(noTimeNote(mine, 'A', 'Europe/London', nameOf)).toBe('No time set, so the reminder comes at 09:00 on the day.');
+  });
+});

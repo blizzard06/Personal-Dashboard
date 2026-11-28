@@ -95,8 +95,11 @@ describe('AddDocumentSheet', () => {
     const input = document.querySelector('input[type="file"]') as HTMLInputElement;
     await user.upload(input, new File(['scan'], 'scan.pdf', { type: 'application/pdf' }));
     await user.click(screen.getByRole('button', { name: 'Upload and save' }));
-    expect(getToken).toHaveBeenCalledWith('drive', { interactive: true });
+    // One popup for the tap: Drive plus the calendar scopes for the renewal alert.
+    expect(getToken).toHaveBeenCalledTimes(1);
+    expect(getToken).toHaveBeenCalledWith('drive', { interactive: true, alsoFor: ['calendar'] });
     await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+    expect(backend.tokens.hasToken('calendar')).toBe(true);
     expect(share).toHaveBeenCalledWith('folder-1', 'ben@example.com');
     const docsNow = await new Promise<import('../../../domain/types').DocumentRecord[]>((resolve) => {
       const un = backend.store.watchDocuments((d) => resolve(d));

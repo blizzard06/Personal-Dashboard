@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fireEvent, screen } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { Route, Routes } from 'react-router-dom';
 import { renderWithProviders } from '../../../test/render';
 import { createFakeBackend, fakeProfile, fakeTask } from '../../../test/fakeBackend';
@@ -29,10 +29,13 @@ describe('AppLayout', () => {
     expect(screen.getByRole('menuitem', { name: 'Event' })).toBeInTheDocument();
   });
 
-  it('hides + on Settings', async () => {
+  it('puts + in the phone tab bar (never floating over content) and renders no hidden sidebar', async () => {
     renderWithProviders(<Shell />, { route: '/settings' });
     expect(await screen.findByRole('heading', { name: 'Settings page' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Add a to-do or event' })).not.toBeInTheDocument();
+    const tabs = screen.getByRole('navigation', { name: 'Tabs' });
+    expect(within(tabs).getByRole('button', { name: 'Add a to-do or event' })).toBeInTheDocument();
+    // Phone: the desktop sidebar is not in the DOM, so there are no invisible focus stops.
+    expect(screen.queryByRole('navigation', { name: 'Main' })).not.toBeInTheDocument();
   });
 
   it('shows only the top status in the slot and counts the rest on the avatar', async () => {

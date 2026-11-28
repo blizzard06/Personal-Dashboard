@@ -28,3 +28,21 @@ a { color: var(--duo-accent); }
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
   clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
 }
+/* To-do tick: a 1.5px circle in text-muted (≥4.5:1 on the surface), accent when done. */
+.duo-tick {
+  width: 22px; height: 22px; border-radius: 50%; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1.5px solid var(--duo-text-muted); background: transparent; color: var(--duo-on-person);
+}
+.duo-tick[data-checked] { background: var(--duo-accent); border-color: var(--duo-accent); }
+button:hover > .duo-tick:not([data-checked]):not([data-disabled]),
+button:focus-visible > .duo-tick:not([data-checked]) { border-color: var(--duo-accent); background: color-mix(in srgb, var(--duo-accent) 14%, transparent); }
+.duo-tick[data-disabled]:not([data-checked]) { border-style: dashed; }
+/* The to-do's open button covers the whole row body (stretched target), keyboard focus too. */
+.duo-task-open::after { content: ''; position: absolute; inset: 0; border-radius: 8px; }
+.duo-task-open:focus-visible { outline: none; }
+.duo-task-open:focus-visible::after { outline: 2px solid var(--duo-focus); outline-offset: -2px; }
+/* Phones: toasts above the bottom tab bar (only the bottom containers move). */
+@media (max-width: 899.98px) {
+  .mantine-Notifications-root[data-position^="bottom"] { bottom: calc(64px + 8px + env(safe-area-inset-bottom)); }
+}

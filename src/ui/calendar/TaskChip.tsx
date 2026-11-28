@@ -10,18 +10,21 @@ import { useEditors } from '../../state/editors';
 import { useCategories } from '../../state/useCategories';
 import { useProfiles } from '../../state/useProfiles';
 import { v } from '../theme';
+import { taskWhen } from './calendarUi';
 import './calendar.css';
 
-export function TaskChip({ task }: { task: Task }) {
+export function TaskChip({ task, timeZone }: { task: Task; timeZone?: string }) {
   const { openTaskEditor } = useEditors();
   const { breadcrumbFor } = useCategories();
   const { nameOf } = useProfiles();
   const crumb = task.categoryId ? breadcrumbFor(task.categoryId) : '';
+  // Due time in the viewer's zone (a to-do made in another zone is converted).
+  const time = timeZone ? taskWhen(task, timeZone)?.time ?? null : task.dueTime;
   const who = task.assignees.map(nameOf).join(' and ');
   return (
     <UnstyledButton
       onClick={() => openTaskEditor({ taskId: task.id })}
-      aria-label={`To-do: ${task.title}${task.dueTime ? `, due ${task.dueTime}` : ''}${who ? `, for ${who}` : ''}${crumb ? `, ${crumb}` : ''}`}
+      aria-label={`To-do: ${task.title}${time ? `, due ${time}` : ''}${who ? `, for ${who}` : ''}${crumb ? `, ${crumb}` : ''}`}
       mih={44}
       w="100%"
       py={6}
@@ -31,7 +34,7 @@ export function TaskChip({ task }: { task: Task }) {
     >
       <Group gap="sm" wrap="nowrap" align="center">
         <Text size="sm" c="dimmed" w={91} style={{ flex: 'none', fontVariantNumeric: 'tabular-nums' }} aria-hidden="true">
-          {task.dueTime ?? 'Due'}
+          {time ?? 'Due'}
         </Text>
         <Group
           gap={6}
@@ -40,7 +43,7 @@ export function TaskChip({ task }: { task: Task }) {
           aria-hidden="true"
         >
           <IconSquareCheck size={16} color={v('text-muted')} style={{ flex: 'none' }} />
-          <Text size="sm" lineClamp={1} style={{ flex: 1 }}>{task.title}</Text>
+          <Text size="sm" lineClamp={2} style={{ flex: 1 }}>{task.title}</Text>
           {crumb ? <Text size="xs" c="dimmed" lineClamp={1} visibleFrom="xs">{crumb}</Text> : null}
         </Group>
         <span aria-hidden="true" style={{ flex: 'none' }}><PeopleBadges roles={task.assignees} size="xs" /></span>

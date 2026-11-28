@@ -1,4 +1,5 @@
 import { useCallback, useContext } from 'react';
+import { notifications } from '@mantine/notifications';
 import { SessionContext } from './contexts';
 import { useBackend } from './useBackend';
 import type { Session } from '../services/backend';
@@ -20,6 +21,8 @@ export function useSession(): UseSession {
   const { session, ready } = useContext(SessionContext);
   const signIn = useCallback(() => backend.auth.signIn(), [backend]);
   const signOut = useCallback(async () => {
+    // Toasts belong to the session ("Now viewing as Asha" must not linger on the sign-in page).
+    notifications.clean();
     try { await backend.tokens.disconnect(); } catch { /* ignore */ }
     await backend.auth.signOut();
   }, [backend]);

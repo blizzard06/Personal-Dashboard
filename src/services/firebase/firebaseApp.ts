@@ -6,11 +6,13 @@
  *   writes survive reloads; rows with hasPendingWrites show "Not synced yet"). If IndexedDB is not
  *   available (some private windows) it falls back to the memory cache.
  * - ignoreUndefinedProperties so partial patches with `undefined` values never throw.
+ * - wipeLocalData(): on sign-out, terminate Firestore and clear its IndexedDB cache so titles,
+ *   notes, links and profiles don't stay readable on the device.
  */
 import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, type Auth } from 'firebase/auth';
 import {
-  initializeFirestore, memoryLocalCache, persistentLocalCache, persistentMultipleTabManager, type Firestore,
+  clearIndexedDbPersistence, initializeFirestore, memoryLocalCache, persistentLocalCache, persistentMultipleTabManager, terminate, type Firestore,
 } from 'firebase/firestore';
 import type { FirebaseWebConfig } from '../../config';
 
@@ -50,4 +52,19 @@ export function initFirebase(cfg: FirebaseWebConfig): FirebaseHandles {
   }
   handles = { app, auth, db };
   return handles;
+}
+
+/**
+ * Removes the Firestore offline cache from this device (call after signing out, then reload).
+ * Another open tab keeps the cache in use: then it is cleared when the last tab signs out.
+ */
+export async function wipeLocalData(h: FirebaseHandles): Promise<void> {
+  try {
+    await terminate(h.db);
+    await clearIndexedDbPersistence(h.db);
+  } catch (e) {
+    console.warn('Could not clear the offline cache (another tab may still be open):', e);
+  } finally {
+    if (handles?.db === h.db) handles = null;
+  }
 }

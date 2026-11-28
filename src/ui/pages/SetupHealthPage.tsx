@@ -5,7 +5,9 @@
  *   once a token exists ("last checked HH:MM"), write test on demand, partner status visible.
  * - Reports the red count to the status slot (healthSignals, inside useHealthChecks).
  */
-import { Button, Group, Stack, Text, Title } from '@mantine/core';
+import { Accordion, Box, Button, Code, Collapse, Group, Stack, Text, Title, UnstyledButton } from '@mantine/core';
+import { IconChevronDown, IconChevronRight } from '@tabler/icons-react';
+import { v } from '../theme';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useProfiles } from '../../state/useProfiles';
@@ -16,12 +18,13 @@ import { ListSkeleton } from '../components/ListSkeleton';
 import { OfflineCard } from '../components/OfflineCard';
 import { WaitingForPartnerCard } from '../components/WaitingForPartnerCard';
 import { HealthRows } from '../setup/HealthRows';
+import { AlertCleanupSection } from '../setup/AlertCleanupSection';
 import { SetupWizard } from '../setup/SetupWizard';
 import { useHealthChecks } from '../setup/useHealthChecks';
 import type { HealthRow } from '../setup/healthChecks';
 
 export function SetupHealthPage() {
-  const { partner, partnerRole, nameOf, loading } = useProfiles();
+  const { me, partner, partnerRole, nameOf, loading } = useProfiles();
   const google = useGoogleConnect();
   const online = useOnline();
   const toast = useToast();
@@ -66,14 +69,25 @@ export function SetupHealthPage() {
     }
   }
 
-  // One "Connect Google Calendar" for every check that only waits for a token, instead of a
-  // button on each row.
+  // Every check that only waits for a calendar token folds into ONE row with one Connect button,
+  // instead of repeating "Connect Google Calendar on this device to check" on each.
   const waitingRows = health.rows.filter((r) => r.state === 'unknown' && r.action === 'connect-calendar');
   const waitingForCalendar = waitingRows.length;
-  const rows = health.rows.map((r) => (r.state === 'unknown' && r.action === 'connect-calendar' ? { ...r, action: undefined } : r));
+  const rows = health.rows.filter((r) => !(r.state === 'unknown' && r.action === 'connect-calendar'));
+  const [waitingOpen, setWaitingOpen] = useState(false);
+
+  // The summary comes from the worst row, so it never says "Nothing needs fixing" above a warning.
+  const amberRows = rows.filter((r) => r.state === 'amber');
+  const summary = health.redCount > 0
+    ? `${health.redCount} ${health.redCount === 1 ? 'thing needs' : 'things need'} fixing.`
+    : amberRows.length === 1 ? `1 thing to look at: ${amberRows[0]!.title.toLowerCase()}.`
+      : amberRows.length > 1 ? `${amberRows.length} things to look at.`
+        : waitingForCalendar > 0 ? 'Nothing needs fixing so far.' : 'Everything looks good.';
 
   const last = health.lastCheckedAt;
-  const lastLabel = last ? `Last checked ${String(last.getHours()).padStart(2, '0')}:${String(last.getMinutes()).padStart(2, '0')}` : 'Not checked on this device yet';
+  const lastLabel = last
+    ? `Last checked ${String(last.getHours()).padStart(2, '0')}:${String(last.getMinutes()).padStart(2, '0')}`
+    : google.connected.calendar ? 'Checking…' : 'Live checks need Google Calendar';
 
   return (
     <Stack gap="xl">
@@ -85,7 +99,7 @@ export function SetupHealthPage() {
           <Title order={2} fz={20} id="health-title">Health</Title>
           <Group gap="xs">
             <Text size="sm" c="dimmed">{lastLabel}</Text>
-            <Button size="xs" mih={36} variant="default" onClick={() => {
+            <Button size="sm" mih={44} variant="default" onClick={() => {
               if (!google.connected.calendar) void google.connect('calendar').then((r) => { if (r.ok) health.recheck(); });
               else health.recheck();
             }}>Check again</Button>
@@ -96,21 +110,38 @@ export function SetupHealthPage() {
         ) : null}
         {loading ? <ListSkeleton rows={4} label="Loading health checks" /> : (
           <>
-            <Text size="sm" c="dimmed" mb="xs">
-              {health.redCount === 0 ? 'Nothing needs fixing.' : `${health.redCount} ${health.redCount === 1 ? 'thing needs' : 'things need'} fixing.`}
-              {waitingForCalendar > 0 ? ` ${waitingForCalendar} ${waitingForCalendar === 1 ? 'check needs' : 'checks need'} Google Calendar on this device.` : ''}
-            </Text>
+            <Text size="sm" c="dimmed" mb="xs">{summary}</Text>
             {waitingForCalendar > 0 ? (
-              <Group mb="xs">
-                <Button size="sm" mih={44} variant="light" loading={google.pending === 'calendar'} onClick={() => onAction({ ...waitingRows[0]!, action: 'connect-calendar' })}>
-                  Connect Google Calendar to check
-                </Button>
-              </Group>
+              <Box mb="xs" p="sm" style={{ border: `1px solid ${v('border')}`, borderRadius: 8 }}>
+                <Group justify="space-between" wrap="wrap" gap="sm">
+                  <Text size="sm" fw={500}>{`${waitingForCalendar} ${waitingForCalendar === 1 ? 'check needs' : 'checks need'} Google Calendar on this device`}</Text>
+                  <Button size="sm" mih={44} variant="light" loading={google.pending === 'calendar'} onClick={() => onAction({ ...waitingRows[0]!, action: 'connect-calendar' })}>
+                    Connect Google Calendar
+                  </Button>
+                </Group>
+                <UnstyledButton
+                  onClick={() => setWaitingOpen((o) => !o)}
+                  aria-expanded={waitingOpen}
+                  aria-controls="waiting-checks"
+                  mih={44}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: v('accent'), fontSize: 14 }}
+                >
+                  {waitingOpen ? <IconChevronDown size={16} aria-hidden="true" /> : <IconChevronRight size={16} aria-hidden="true" />}
+                  {waitingOpen ? 'Hide the list' : 'Show which checks'}
+                </UnstyledButton>
+                <Collapse expanded={waitingOpen} id="waiting-checks">
+                  <Box component="ul" m={0} pl="md">
+                    {waitingRows.map((r) => <li key={r.id}><Text size="sm">{r.title}</Text></li>)}
+                  </Box>
+                </Collapse>
+              </Box>
             ) : null}
             <HealthRows rows={rows} onAction={onAction} busyRowId={busyRow ?? (health.writeTestRunning ? 'partner-write-test' : null)} />
           </>
         )}
       </section>
+
+      <AlertCleanupSection />
 
       <section aria-labelledby="setup-title" id="setup-wizard">
         <Title order={2} fz={20} id="setup-title" mb="xs">Setup</Title>
@@ -118,6 +149,20 @@ export function SetupHealthPage() {
           <SetupWizard calendarList={health.calendarList} calendarStatus={health.calendarStatus} onChanged={health.recheck} requestedStep={requestedStep} />
         )}
       </section>
+
+      {me ? (
+        <Accordion variant="default" chevronPosition="left">
+          <Accordion.Item value="details">
+            <Accordion.Control>Details for setup</Accordion.Control>
+            <Accordion.Panel>
+              <Text size="sm">
+                {'Account ID (for the security rules, docs/SETUP.md step 8): '}
+                <Code>{me.uid}</Code>
+              </Text>
+            </Accordion.Panel>
+          </Accordion.Item>
+        </Accordion>
+      ) : null}
     </Stack>
   );
 }

@@ -219,6 +219,16 @@ describe('users/{uid}', () => {
     await assertSucceeds(setDoc(doc(ben(), 'users', UID.B), profile('B')));
   });
 
+  it('checks every extraCalendarIds element', async () => {
+    const ref = doc(asha(), `users/${UID.A}`);
+    await assertSucceeds(updateDoc(ref, { extraCalendarIds: ['work@group.calendar.google.com', 'asha.gym@gmail.com'], updatedAt: NOW }));
+    await assertSucceeds(updateDoc(ref, { extraCalendarIds: [], updatedAt: NOW }));
+    await assertFails(updateDoc(ref, { extraCalendarIds: [{ x: 'y' }], updatedAt: NOW }));
+    await assertFails(updateDoc(ref, { extraCalendarIds: ['ok', 42, true], updatedAt: NOW }));
+    await assertFails(updateDoc(ref, { extraCalendarIds: ['x'.repeat(300)], updatedAt: NOW }));
+    await assertFails(updateDoc(ref, { extraCalendarIds: ['has space'], updatedAt: NOW }));
+  });
+
   it('denies unknown fields and wrong types', async () => {
     await assertFails(updateDoc(doc(asha(), 'users', UID.A), { isAdmin: true }));
     await assertFails(updateDoc(doc(asha(), 'users', UID.A), { defaultAlertTime: '25:00' }));
@@ -390,13 +400,67 @@ describe('tasks', () => {
   });
 
   it("lets either person keep a document's renewal task on the holder's list", async () => {
-    // Asha adds the renewal task for Ben's driving licence (holder B → Ben's list).
-    const renewal = task('r1', { list: 'B', assignees: ['B'], sourceDocId: 'd-ben', title: "Renew Ben's driving licence" });
-    await assertSucceeds(setDoc(doc(asha(), 'tasks/r1'), renewal));
+    // Asha adds the renewal task for Ben's driving licence (holder B → Ben's list), linking the
+    // document to it in the same batch (what firestoreStore.createTask does).
+    const renewal = task('r1', { list: 'B', assignees: ['B'], sourceDocId: 'd-ben', title: "Renew Ben's driving licence", alerts: {} });
+    const db = asha();
+    const b = writeBatch(db);
+    b.set(doc(db, 'tasks/r1'), renewal);
+    b.update(doc(db, 'documents/d-ben'), { renewalTaskId: 'r1', updatedAt: NOW });
+    await assertSucceeds(b.commit());
     await assertSucceeds(updateDoc(doc(asha(), 'tasks/r1'), { dueDate: '2027-02-01', updatedAt: NOW }));
-    // The source document must exist and its holder must match the list.
+    await assertSucceeds(updateDoc(doc(asha(), 'tasks/r1'), { status: 'done', completedAt: NOW, completedBy: 'A', updatedAt: NOW }));
+    // The source document must exist, its holder must match the list, and it must hold the task.
     await assertFails(setDoc(doc(asha(), 'tasks/r2'), { ...renewal, id: 'r2', sourceDocId: 'd-missing' }));
     await assertFails(setDoc(doc(asha(), 'tasks/r3'), { ...renewal, id: 'r3', sourceDocId: 'd-asha' }));
+    await assertFails(setDoc(doc(asha(), 'tasks/r5'), { ...renewal, id: 'r5' })); // d-ben is not linked to r5
+  });
+
+  it('(a) denies a "renewal" for a document created in the same batch, or with free text', async () => {
+    const db = asha();
+    const b = writeBatch(db);
+    b.set(doc(db, 'documents/d-fake'), document('d-fake', { holder: 'B', renewalTaskId: 't-inject', docType: 'other', isIdentity: false, location: 'offline', link: null }));
+    b.set(doc(db, 'tasks/t-inject'), task('t-inject', {
+      list: 'B', assignees: ['B'], sourceDocId: 'd-fake', title: 'Call this number 0900 123 456 now', notes: 'https://evil.example/phish', alerts: {},
+    }));
+    await assertFails(b.commit());
+    // Even for a real, linked document: canonical title only, no notes.
+    const b2 = writeBatch(db);
+    b2.set(doc(db, 'tasks/t-inject2'), task('t-inject2', { list: 'B', assignees: ['B'], sourceDocId: 'd-ben', title: 'Renew now: call 0900 123 456', alerts: {} }));
+    b2.update(doc(db, 'documents/d-ben'), { renewalTaskId: 't-inject2', updatedAt: NOW });
+    await assertFails(b2.commit());
+    const b3 = writeBatch(db);
+    b3.set(doc(db, 'tasks/t-inject3'), task('t-inject3', { list: 'B', assignees: ['B'], sourceDocId: 'd-ben', title: "Renew Ben's driving licence", notes: 'https://evil.example/phish', alerts: {} }));
+    b3.update(doc(db, 'documents/d-ben'), { renewalTaskId: 't-inject3', updatedAt: NOW });
+    await assertFails(b3.commit());
+  });
+
+  it("(b, c) the partner can't rewrite or remove-and-replace the text of my renewal task", async () => {
+    await env.withSecurityRulesDisabled(async (c) => {
+      const db = c.firestore() as unknown as Firestore;
+      await setDoc(doc(db, 'tasks/r-ben'), task('r-ben', { list: 'B', assignees: ['B'], createdBy: 'B', sourceDocId: 'd-ben', title: "Renew Ben's driving licence", alerts: {} }));
+    });
+    const ref = doc(asha(), 'tasks/r-ben');
+    await assertFails(updateDoc(ref, { title: 'Passport no. 123456789', updatedAt: NOW }));
+    await assertFails(updateDoc(ref, { notes: 'anything', updatedAt: NOW }));
+    await assertFails(updateDoc(ref, { title: 'Call 0900 now', dueDate: '2030-01-01', updatedAt: NOW }));
+    // Renewal-sync changes still work (reschedule; soft-delete when the expiry is removed).
+    await assertSucceeds(updateDoc(ref, { dueDate: '2030-01-01', updatedAt: NOW }));
+    await assertSucceeds(updateDoc(ref, { deletedAt: NOW, updatedAt: NOW }));
+  });
+
+  it('(d) sourceDocId is immutable, so an ordinary to-do cannot be laundered onto the partner list', async () => {
+    await assertFails(updateDoc(doc(asha(), 'tasks/t-asha'), { sourceDocId: 'd-asha', updatedAt: NOW }));
+    await assertFails(updateDoc(doc(asha(), 'tasks/t-asha'), { list: 'B', assignees: ['B'], sourceDocId: 'd-asha', title: 'Injected', updatedAt: NOW }));
+  });
+
+  it('records completion only as the person ticking it', async () => {
+    await assertFails(updateDoc(doc(asha(), 'tasks/t-ben'), { status: 'done', completedAt: NOW, completedBy: 'B', updatedAt: NOW }));
+    await assertFails(updateDoc(doc(asha(), 'tasks/t-ours'), { status: 'done', completedAt: NOW, completedBy: 'B', updatedAt: NOW }));
+    await assertSucceeds(updateDoc(doc(asha(), 'tasks/t-ours'), { status: 'done', completedAt: NOW, completedBy: 'A', updatedAt: NOW }));
+    // Editing a done task later keeps whoever did it.
+    await assertSucceeds(updateDoc(doc(ben(), 'tasks/t-ours'), { title: 'Renamed', updatedAt: NOW }));
+    await assertFails(setDoc(doc(asha(), 'tasks/n-done'), task('n-done', { status: 'done', completedAt: NOW, completedBy: 'B' })));
   });
 
   it("moves a renewal task to the new holder's list after the document's holder changes", async () => {
@@ -437,6 +501,20 @@ describe('documents', () => {
   it('lets the partner edit metadata but never createdBy', async () => {
     await assertSucceeds(updateDoc(doc(ben(), 'documents/d-asha'), { expiryDate: '2030-01-01', updatedAt: NOW }));
     await assertFails(updateDoc(doc(ben(), 'documents/d-asha'), { createdBy: 'B' }));
+  });
+
+  it("the partner can't repoint the link / Drive file or downgrade an ID document", async () => {
+    await assertFails(updateDoc(doc(asha(), 'documents/d-ben'), { link: 'https://evil.example/login', updatedAt: NOW }));
+    await assertFails(updateDoc(doc(asha(), 'documents/d-ben'), { driveOwner: 'A', driveFileId: 'other', updatedAt: NOW }));
+    await assertFails(updateDoc(doc(asha(), 'documents/d-ben'), { docType: 'other', isIdentity: false, link: 'http://evil.example', updatedAt: NOW }));
+    // The holder / creator can.
+    await assertSucceeds(updateDoc(doc(ben(), 'documents/d-ben'), { link: 'https://drive.google.com/file/d/new/view', location: 'drive', updatedAt: NOW }));
+    // Asha created this one for Ben (holder B): both may fix it.
+    await env.withSecurityRulesDisabled(async (c) => {
+      await setDoc(doc(c.firestore() as unknown as Firestore, 'documents/d-for-ben'), document('d-for-ben', { holder: 'B', createdBy: 'A' }));
+    });
+    await assertSucceeds(updateDoc(doc(asha(), 'documents/d-for-ben'), { link: 'https://drive.google.com/file/d/a/view', updatedAt: NOW }));
+    await assertSucceeds(updateDoc(doc(ben(), 'documents/d-for-ben'), { link: 'https://drive.google.com/file/d/b/view', updatedAt: NOW }));
   });
 
   it('denies hard deletes', async () => {

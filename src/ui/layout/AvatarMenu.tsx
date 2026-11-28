@@ -28,7 +28,7 @@ export function AvatarMenu() {
     const a = item.action;
     if (a.type === 'connect-calendar') void connect('calendar'); // synchronous inside the tap
     else if (a.type === 'navigate') navigate(a.to);
-    else if (!backend.tokens.hasToken('calendar')) void connect('calendar');
+    else if (!backend.tokens.hasToken('calendar')) void connect('calendar').then((r) => { if (r.ok) runNow({ manual: true }); });
     else runNow({ manual: true });
   };
 

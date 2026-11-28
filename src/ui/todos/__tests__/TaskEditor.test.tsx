@@ -121,8 +121,25 @@ describe('TaskEditor', () => {
     const backend = createFakeBackend({ categories: cats, profiles: setUpProfiles, tasks: [task] });
     const softDelete = vi.spyOn(backend.store, 'softDeleteTask');
     renderEditor({ taskId: task.id }, backend);
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete to-do' }));
     await waitFor(() => expect(softDelete).toHaveBeenCalledWith(task.id));
     expect(await screen.findByRole('button', { name: 'Undo' })).toBeInTheDocument();
+  });
+});
+
+describe('TaskEditor: unsaved input', () => {
+  it('asks before discarding a typed to-do when the sheet is dismissed', async () => {
+    const { TaskEditor } = await import('../TaskEditor');
+    const { renderWithProviders } = await import('../../../test/render');
+    const { screen, fireEvent } = await import('@testing-library/react');
+    const onClose = vi.fn();
+    renderWithProviders(<TaskEditor opened request={{}} onClose={onClose} />);
+    fireEvent.change(await screen.findByLabelText(/Title/), { target: { value: 'Buy a new kettle' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(await screen.findByText('Discard this to-do?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/Title/)).toHaveValue('Buy a new kettle');
   });
 });

@@ -1314,3 +1314,16 @@ export declare function renderWithProviders(ui: ReactElement, opts?: {
 ```
 
 Pages: `TodayPage`, `CalendarPage`, `TodosPage`, `DocumentsPage`, `SetupHealthPage`, `SettingsPage`, `SignInPage`, `PrivatePage`, `NotFound` — `export function <Name>(): JSX.Element` in `src/ui/pages/<Name>.tsx`, no props. SignInPage and PrivatePage render outside AppLayout (full screen).
+
+## Changes from the review fixes (28 Nov 2026)
+
+- `TokenBroker`: interactive grants are held **unverified** until `confirm(token)`; new `reject(token, {revoke?})`, `scopesOf(token)`; `getToken(set, { interactive, alsoFor? })` asks for several scope sets in one popup. `requestGrant` runs `calendar.whoAmI(token)` on the just-granted token, then confirms it. Tokens are dropped when the Firebase session ends or changes (BackendProvider, live mode).
+- `CalendarClient.whoAmI(token?)`: checks that exact bearer.
+- `DriveClient.findSubfolder(parentId, name)` (find-only) and `deleteFile(id, { permanent? })` (ID scans are deleted, not trashed).
+- `SnapshotMeta.pendingIds?`: exact per-row "Not synced yet" (Firestore `doc.metadata.hasPendingWrites`).
+- `MergedEvent.copies?` / `flaggedBy?`; `mergeEvents(..., { viewer })` makes the viewer's own copy the representative.
+- `ReconcileReport.paused.candidates`, `ReconcilerState.recentLog`, `calendarAccessMessage`, `safeDeadlineIds`.
+- `services/driveHealth.ts` + `state/useDriveHealth.tsx`: app-wide Drive sharing scan (feeds the health badge).
+- Firestore rules: `sourceDocId` immutable; renewal tasks on the partner's list need the canonical title, no notes, and (on create) the document linked to the task in the same batch (`firestoreStore.createTask` batches it); `completedBy` must be the writer; document link/file/type changes only by creator, holder or Drive owner; every `extraCalendarIds` element type-checked.
+- `@mantine/schedule` removed (it bundled `rrule`, which the brief bans); the desktop week/month grid is a plain CSS grid (`ui/calendar/MonthWeekGrid.tsx`).
+- Build: only SHA-256 hashes of the allowlisted emails reach the bundle (`VITE_ALLOWED_EMAIL_HASHES`, computed in vite.config); live builds drop the demo chunk; a partial Firebase config fails the build.

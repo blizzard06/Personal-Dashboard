@@ -2,7 +2,7 @@
  * Calendar — route /calendar. OWNER: ui-calendar-builder.
  * - Filter chips: Ours / <A's name> / <B's name> / Everything (remembered on this device).
  * - Phone: agenda list (also the accessible view). Desktop (≥900px): read-only month / week grid
- *   (@mantine/schedule) with an Agenda option.
+ *   (plain CSS grid) with an Agenda option.
  * - Dated to-dos appear as task chips; the Deadlines calendars' alert events are never shown.
  * - Needs a calendar token → inline "Load calendar" placeholder (connect() inside the tap).
  * - "+ → Event" pre-fills the selected day (desktop grid) or today.
@@ -34,7 +34,7 @@ import { readCalendarPrefs, tasksForView, writeCalendarPrefs, type CalendarPrefs
 import { eventRef, usePendingDeletes } from '../calendar/pendingDeletes';
 import { useToday } from '../calendar/useToday';
 
-// Desktop-only grid (@mantine/schedule) is loaded on demand so phones never download it.
+// Desktop-only grid is loaded on demand so phones never download it.
 const MonthWeekGrid = lazy(() => import('../calendar/MonthWeekGrid').then((m) => ({ default: m.MonthWeekGrid })));
 
 export function CalendarPage() {

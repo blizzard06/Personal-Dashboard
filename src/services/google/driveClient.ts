@@ -10,7 +10,8 @@
  *   404/410 on the session → "upload session expired" (start again).
  * - getFile: fields id,name,webViewLink,size; 404 or trashed → null.
  * - ensureSubfolder: finds (parent, name, appProperties hdKind='subfolder') or creates a subfolder.
- * - deleteFile moves to Drive trash; upload option `convertTo: 'sheet'` converts CSV → Google Sheet.
+ * - findSubfolder: the same lookup as ensureSubfolder without creating anything.
+ * - deleteFile moves to Drive trash ({permanent:true}: DELETE, for ID scans); upload option `convertTo: 'sheet'` converts CSV → Google Sheet.
  */
 import type { DriveClient, DriveFileInfo, DrivePermission, DriveUploadOptions } from '../backend';
 import { httpDeps, type GoogleClientOptions, type XhrLike } from './calendarClient';
@@ -223,6 +224,21 @@ export function createDriveClient(opts: GoogleClientOptions): DriveClientWithExt
       return created.id;
     },
 
+    async findSubfolder(parentId, name) {
+      const q = [
+        `mimeType = ${driveQueryLiteral(FOLDER_MIME)}`,
+        'trashed = false',
+        "'me' in owners",
+        `${driveQueryLiteral(parentId)} in parents`,
+        `name = ${driveQueryLiteral(name)}`,
+        `appProperties has { key='hdKind' and value='${SUBFOLDER_KIND}' }`,
+      ].join(' and ');
+      const found = await googleJson<{ files?: RawFile[] }>(deps, `${DRIVE_API}/files`, {
+        set: 'drive', query: { q, fields: 'files(id,name)', spaces: 'drive', pageSize: 10, orderBy: 'createdTime' },
+      });
+      return found.files?.find((f) => f.id)?.id ?? null;
+    },
+
     async ensureSubfolder(parentId, name) {
       const q = [
         `mimeType = ${driveQueryLiteral(FOLDER_MIME)}`,
@@ -288,8 +304,13 @@ export function createDriveClient(opts: GoogleClientOptions): DriveClientWithExt
       }
     },
 
-    async deleteFile(fileId) {
+    async deleteFile(fileId, o) {
       try {
+        if (o?.permanent) {
+          // drive.file allows deleting files this app created.
+          await googleRequest(deps, `${DRIVE_API}/files/${enc(fileId)}`, { set: 'drive', method: 'DELETE', context: { fileId } });
+          return;
+        }
         await googleRequest(deps, `${DRIVE_API}/files/${enc(fileId)}`, {
           set: 'drive', method: 'PATCH', query: { fields: 'id' }, body: { trashed: true }, context: { fileId },
         });

@@ -10,8 +10,9 @@ import { useSession } from './useSession';
 import { useGoogleProblem, useHealthRedCount } from './signals';
 import { useReconciler } from './useReconciler';
 import type { Role, Task, UserProfile } from '../domain/types';
+import { calendarAccessMessage } from '../services/reconciler';
 
-export type StatusKind = 'reconnect-google' | 'wrong-account' | 'alert-not-set' | 'cleanup-paused' | 'health-red';
+export type StatusKind = 'reconnect-google' | 'wrong-account' | 'alert-not-set' | 'cleanup-paused' | 'calendar-access' | 'health-red';
 
 export interface StatusItem {
   kind: StatusKind;
@@ -81,7 +82,17 @@ export function useStatus(): UseStatus {
       items.push({
         kind: 'cleanup-paused', tone: 'warning', count: lastReport.paused.orphanCount,
         message: `Alert clean-up paused (${lastReport.paused.orphanCount} look orphaned)`,
-        actionLabel: 'Review', action: { type: 'navigate', to: '/setup' },
+        // A manual run lifts the pause (connecting first, inside the tap, when there is no token).
+        // Setup & Health lists what would be removed.
+        actionLabel: 'Resume clean-up', action: { type: 'run-reconciler' },
+      });
+    }
+    const access = (lastReport?.calendarProblems ?? []).find((p) => p.kind === 'sharingRevoked' || p.kind === 'forbidden');
+    if (access) {
+      items.push({
+        kind: 'calendar-access', tone: 'warning',
+        message: calendarAccessMessage(access.recipient, session.role, profiles.data),
+        actionLabel: 'Open Setup & Health', action: { type: 'navigate', to: '/setup' },
       });
     }
     if (healthRed > 0) {

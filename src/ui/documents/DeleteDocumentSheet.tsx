@@ -59,9 +59,9 @@ export function DeleteDocumentSheet({ opened, onClose, doc }: DeleteDocumentShee
             const r = await grant;
             if (!r.ok) { toast.error(r.error.message, "Couldn't connect Google Drive"); return; }
           }
-          await deleteDriveFile(backend.drive, fileId);
+          await deleteDriveFile(backend.drive, fileId, { permanent: current.isIdentity });
           await remove(current);
-          toast.show({ message: 'Deleted. The file is in your Drive bin for 30 days.', tone: 'success' });
+          toast.show({ message: current.isIdentity ? 'Deleted from Drive for good.' : 'Deleted. The file is in your Drive bin for 30 days.', tone: 'success' });
           onClose();
         } catch (e) {
           googleSignals.report(e, 'drive');
@@ -94,7 +94,7 @@ export function DeleteDocumentSheet({ opened, onClose, doc }: DeleteDocumentShee
         <Radio.Group value={choice} onChange={(val) => setChoice(val as 'remove' | 'deleteFile')} label="What should happen to the file?">
           <Stack gap="xs" mt="xs">
             <Radio value="remove" label="Remove from dashboard" description="The file stays in Google Drive." />
-            <Radio value="deleteFile" label="Delete file too" description={blocker ?? 'Moves it to your Drive bin, where it stays for 30 days.'} disabled={blocker != null} />
+            <Radio value="deleteFile" label="Delete file too" description={blocker ?? (current.isIdentity ? 'Deletes the scan from Google Drive for good (not to the bin, where it would stay shared).' : 'Moves it to your Drive bin, where it stays for 30 days.')} disabled={blocker != null} />
           </Stack>
         </Radio.Group>
       ) : blocker ? <Text size="sm" c="dimmed">{blocker}</Text> : null}

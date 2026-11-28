@@ -4,7 +4,7 @@
 import { createContext } from 'react';
 import type { Backend, Session, SnapshotMeta } from '../services/backend';
 import type { Category, DocumentRecord, Household, Role, Task, UserProfile } from '../domain/types';
-import type { ReconcileReport } from '../services/reconciler';
+import type { ReconcileLogEntry, ReconcileReport } from '../services/reconciler';
 
 export interface Live<T> {
   data: T;
@@ -31,9 +31,11 @@ export interface ReconcilerState {
    * user action ("Fix alerts", "tap to fix"): it clears the loop breakers and lifts a paused clean-up.
    */
   runNow: (opts?: { manual?: boolean }) => void;
+  /** Alert changes made by this device's reconciler this session (newest first, capped). */
+  recentLog: ReconcileLogEntry[];
 }
 
 export const BackendContext = createContext<Backend | null>(null);
 export const SessionContext = createContext<SessionState>({ session: null, ready: false });
 export const DataContext = createContext<DataState | null>(null);
-export const ReconcilerContext = createContext<ReconcilerState>({ lastReport: null, running: false, runNow: () => {} });
+export const ReconcilerContext = createContext<ReconcilerState>({ lastReport: null, running: false, runNow: () => {}, recentLog: [] });

@@ -90,7 +90,7 @@ export function DocumentsPage() {
                   today={today}
                   household={household}
                   renewalTask={d.renewalTaskId ? byId(d.renewalTaskId) ?? null : null}
-                  holderName={d.holder === 'both' ? 'Both of us' : nameOf(d.holder)}
+                  holderName={d.holder === 'both' ? 'Ours' : nameOf(d.holder)}
                   onOpenTask={(taskId) => openTaskEditor({ taskId })}
                   onMarkRenewed={(doc) => setSheet({ kind: 'renew', doc })}
                   onEdit={(doc) => setSheet({ kind: 'edit', doc })}

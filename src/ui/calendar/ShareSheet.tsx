@@ -1,5 +1,5 @@
 /**
- * "Share with <Partner>" — content of the event sheet's share step (hosted inside EventSheet, which
+ * "Show in Ours…" — content of the event sheet's share step (hosted inside EventSheet, which
  * is the one mounted sheet). Two options with their plain consequences:
  *   - "Show it in Ours here" (default): sets the dashboard-only flag; stays on my calendar.
  *   - "Move it to Ours": events.move; only when organizerSelf && !recurring && eventType default,
@@ -28,10 +28,11 @@ export interface ShareSheetProps {
 type Choice = 'flag' | 'move';
 
 export function ShareSheet({ event, shownInOurs, onDone, onCancel }: ShareSheetProps) {
-  const { nameOf, partnerRole } = useProfiles();
+  const { nameOf, partnerRole, myRole } = useProfiles();
   const actions = useEventActions();
   const toast = useToast();
   const partner = partnerRole ? nameOf(partnerRole) : 'your partner';
+  const mine = myRole ? nameOf(myRole) : 'your';
   const [choice, setChoice] = useState<Choice>('flag');
   const [scope, setScope] = useState<ShareScope>('instance');
   const [busy, setBusy] = useState(false);
@@ -72,15 +73,15 @@ export function ShareSheet({ event, shownInOurs, onDone, onCancel }: ShareSheetP
             value="flag"
             label={shownInOurs ? 'Stop showing it in Ours here' : 'Show it in Ours here'}
             description={shownInOurs
-              ? `Stays on my calendar and disappears from the dashboard’s Ours view. ${partner} still sees it under my name.`
-              : `Stays on my calendar and shows in the dashboard’s Ours view only. ${partner} gets no reminder.`}
+              ? `Stays on ${mine}’s calendar and leaves the dashboard’s Ours view. ${partner} still sees it under ${mine}’s name.`
+              : `Stays on ${mine}’s calendar; ${partner} sees it in Ours here but gets no reminder.`}
             styles={{ body: { minHeight: 44 } }}
           />
           <Radio
             value="move"
             label="Move it to Ours"
             disabled={moveReason != null}
-            description={moveReason ?? 'Shows in Google Calendar too. Both of us get reminders. Leaves my calendar.'}
+            description={moveReason ?? `Moves it to the Ours calendar in Google; you both get reminders.`}
             styles={{ body: { minHeight: 44 } }}
           />
         </Stack>
@@ -96,9 +97,6 @@ export function ShareSheet({ event, shownInOurs, onDone, onCancel }: ShareSheetP
       ) : null}
 
       {error ? <Alert color="red" variant="light" role="alert" title="Couldn’t share the event">{error}</Alert> : null}
-      {choice === 'flag' && !shownInOurs && moveReason == null ? (
-        <Text size="xs" c="dimmed">{`To remind ${partner} too, use “Move it to Ours”.`}</Text>
-      ) : null}
 
       <Group justify="flex-end" gap="sm">
         <Button variant="default" onClick={onCancel} mih={44}>Cancel</Button>

@@ -14,7 +14,11 @@ export interface Session { uid: string; email: string; role: Role | null /* null
  * onAuthStateChanged), and again on every change. `current()` may return null before that.
  */
 export interface AuthService { current(): Session | null; onChange(cb: (s: Session | null) => void): Unsub; signIn(): Promise<void>; signOut(): Promise<void> }
-export interface SnapshotMeta { fromCache: boolean; hasPendingWrites: boolean }
+export interface SnapshotMeta {
+  fromCache: boolean; hasPendingWrites: boolean;
+  /** Ids of the documents with unacknowledged local writes (exact per-row "Not synced yet"); absent = unknown. */
+  pendingIds?: string[];
+}
 export interface DataStore {
   watchProfiles(cb: (p: Partial<Record<Role, UserProfile>>) => void, onError?: (e: Error) => void): Unsub;
   updateMyProfile(patch: Partial<UserProfile>): Promise<void>;
@@ -43,7 +47,8 @@ export type GoogleScopeSet = 'calendar' | 'drive';
 export interface TokenBroker {
   hasToken(set: GoogleScopeSet): boolean;
   // interactive=true MUST be called synchronously inside a user tap handler (GIS requirement).
-  getToken(set: GoogleScopeSet, opts: { interactive: boolean }): Promise<string>;
+  // alsoFor: ask for those sets' scopes in the SAME popup (GIS allows one popup per gesture).
+  getToken(set: GoogleScopeSet, opts: { interactive: boolean; alsoFor?: GoogleScopeSet[] }): Promise<string>;
   grantedScopes(): string[];
   onChange(cb: () => void): Unsub;
   disconnect(): Promise<void>;
@@ -83,12 +88,17 @@ export interface DriveClient {
   ensureOwnFolder(name: string): Promise<string>;
   /** Finds or creates an app-created subfolder (e.g. "IDs") inside one of my folders. Idempotent. */
   ensureSubfolder(parentId: string, name: string): Promise<string>;
+  /** Find-only twin of ensureSubfolder (health checks must not create folders). */
+  findSubfolder(parentId: string, name: string): Promise<string | null>;
   shareWithReader(fileId: string, email: string): Promise<void>; // sendNotificationEmail=false
   upload(file: File, opts: DriveUploadOptions): Promise<DriveFileInfo>; // resumable
   listPermissions(fileId: string): Promise<DrivePermission[]>;
   getFile(fileId: string): Promise<DriveFileInfo | null>;
-  /** Moves a file I own to the Drive trash (recoverable for 30 days). A missing file resolves. */
-  deleteFile(fileId: string): Promise<void>;
+  /**
+   * Moves a file I own to the Drive trash (recoverable for 30 days), or with `permanent` deletes it
+   * for good (ID scans: a trashed copy stays shared). A missing file resolves.
+   */
+  deleteFile(fileId: string, opts?: { permanent?: boolean }): Promise<void>;
 }
 export interface Backend { mode: 'demo' | 'live'; auth: AuthService; store: DataStore; tokens: TokenBroker; calendar: CalendarClient; drive: DriveClient; demo?: { viewAs(role: Role): void; reset(): void } }
 

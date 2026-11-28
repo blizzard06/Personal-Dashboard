@@ -29,9 +29,10 @@ const IDLE: UploadState = { phase: 'idle', progress: 0, issue: null, fileName: n
 export interface UseDriveUpload {
   state: UploadState;
   /** Call synchronously in the tap. Resolves with my folders, or null (state shows why). */
-  begin: (opts: { identity: boolean }) => Promise<FolderResult | null>;
+  /** alsoCalendar: when Drive needs a popup, ask for the calendar scopes in it too (renewal alert). */
+  begin: (opts: { identity: boolean; alsoCalendar?: boolean }) => Promise<FolderResult | null>;
   upload: (file: File, opts: { folderId: string; name: string; appProperties: Record<string, string> }) => Promise<DriveFileInfo | null>;
-  setPhase: (phase: UploadPhase) => void;
+  setPhase: (phase: UploadPhase, issue?: UploadIssue) => void;
   abort: () => void;
   reset: () => void;
   busy: boolean;
@@ -47,9 +48,9 @@ export function useDriveUpload(): UseDriveUpload {
   useEffect(() => () => { alive.current = false; controller.current?.abort(); }, []);
   const set = useCallback((s: Partial<UploadState>) => { if (alive.current) setState((cur) => ({ ...cur, ...s })); }, []);
 
-  const begin = useCallback((opts: { identity: boolean }): Promise<FolderResult | null> => {
+  const begin = useCallback((opts: { identity: boolean; alsoCalendar?: boolean }): Promise<FolderResult | null> => {
     // First statement: the token request must stay inside the user's tap.
-    const grant = backend.tokens.hasToken('drive') ? null : connect('drive');
+    const grant = backend.tokens.hasToken('drive') ? null : connect('drive', opts.alsoCalendar ? { alsoFor: ['calendar'] } : undefined);
     set({ phase: grant ? 'connecting' : 'preparing', issue: null, progress: 0 });
     return (async () => {
       if (grant) {
@@ -97,7 +98,7 @@ export function useDriveUpload(): UseDriveUpload {
 
   const abort = useCallback(() => { controller.current?.abort(); }, []);
   const reset = useCallback(() => { controller.current?.abort(); set(IDLE); }, [set]);
-  const setPhase = useCallback((phase: UploadPhase) => set({ phase }), [set]);
+  const setPhase = useCallback((phase: UploadPhase, issue?: UploadIssue) => set(issue ? { phase, issue } : { phase }), [set]);
   const busy = state.phase === 'connecting' || state.phase === 'preparing' || state.phase === 'uploading' || state.phase === 'saving';
 
   return { state, begin, upload, setPhase, abort, reset, busy };

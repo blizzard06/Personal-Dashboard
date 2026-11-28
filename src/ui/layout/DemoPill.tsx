@@ -28,14 +28,17 @@ export function DemoPill({ compact: compactProp }: { compact?: boolean }) {
         // Warning token on the muted surface keeps ≥4.5:1 in both themes.
         color: v('warning'), borderColor: v('warning'), background: v('surface-muted'),
       }}
-      styles={{ label: { whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip' } }}
+      styles={{ label: { whiteSpace: 'nowrap', overflow: 'visible', textOverflow: 'clip' } }}
       title="Demo mode — example data, nothing is saved to Google"
       role="note"
     >
       {compact ? (
         <>
-          Demo mode — example data
-          <VisuallyHidden>, nothing is saved to Google</VisuallyHidden>
+          <span className="duo-demo-short">Demo</span>
+          <span className="duo-demo-long">Demo mode — example data</span>
+          <VisuallyHidden>
+            <span className="duo-demo-short-sr"> mode — example data</span>, nothing is saved to Google
+          </VisuallyHidden>
         </>
       ) : (
         'Demo mode — example data, nothing is saved to Google'

@@ -4,7 +4,8 @@
  * - Calendar: calendarList (defaults, sharing) + a one-day listEvents probe on the partner's
  *   primary and extra calendars. Read-only, re-run on open and on "Check again".
  * - Write test on the partner's Deadlines: only on demand (runWriteTest), never on open.
- * - Drive: permissions of my own folder and every indexed file I own (drive.file allows that).
+ * - Drive: the app-wide scan from DriveHealthProvider (my folder, IDs subfolder, every indexed file I
+ *   own; link-only ID documents and unreadable items are amber, never green).
  * - Reports the red-row count to healthSignals for the status slot.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -19,9 +20,9 @@ import { useSession } from '../../state/useSession';
 import { googleSignals, healthSignals } from '../../state/signals';
 import { userMessageFor } from '../../services/google/errors';
 import { todayISO, safeTimeZone } from '../../domain/time';
-import { buildHealthRows, countRed, permissionProblems, type CalendarHealthInput, type DriveFinding, type DriveHealthInput, type HealthRow, type ProbeState } from './healthChecks';
+import { buildHealthRows, countRed, type CalendarHealthInput, type HealthRow, type ProbeState } from './healthChecks';
+import { useDriveHealth } from '../../state/useDriveHealth';
 import { writeTestBody } from './setupEvents';
-import { idsFolderIdOf } from '../documents/driveFolders';
 
 export interface UseHealthChecks {
   rows: HealthRow[];
@@ -50,7 +51,8 @@ export function useHealthChecks(): UseHealthChecks {
   const [partnerRead, setPartnerRead] = useState<Record<string, ProbeState>>({});
   const [writeTest, setWriteTest] = useState<ProbeState>({ state: 'unknown' });
   const [writeTestRunning, setWriteTestRunning] = useState(false);
-  const [drive, setDrive] = useState<DriveHealthInput>({ status: 'no-token', findings: [], checkedCount: 0, error: null });
+  // App-wide scan (DriveHealthProvider): runs on every open with a Drive token, not only here.
+  const { drive, recheck: recheckDrive } = useDriveHealth();
   const [lastCheckedAt, setLastCheckedAt] = useState<Date | null>(null);
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
@@ -99,47 +101,6 @@ export function useHealthChecks(): UseHealthChecks {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- partnerCalKey stands for partnerCalIds
   }, [backend, calendarConnected, partnerCalKey, partnerRole, nonce]);
 
-  // Drive permission reads.
-  const myDriveFiles = useMemo(
-    () => documents.filter((d) => d.driveOwner === myRole && d.driveFileId).map((d) => ({ id: d.driveFileId as string, label: `"${d.title}"` })),
-    [documents, myRole],
-  );
-  const driveKey = `${me?.docsFolderId ?? ''}|${myDriveFiles.map((f) => f.id).join(',')}`;
-  useEffect(() => {
-    const folderId = me?.docsFolderId ?? null;
-    if (!folderId && myDriveFiles.length === 0) { setDrive({ status: 'not-used', findings: [], checkedCount: 0, error: null }); return; }
-    if (!driveConnected) { setDrive({ status: 'no-token', findings: [], checkedCount: 0, error: null }); return; }
-    let cancelled = false;
-    setDrive((d) => ({ ...d, status: 'loading' }));
-    void (async () => {
-      try {
-        const targets: { id: string; label: string }[] = [];
-        if (folderId) targets.push({ id: folderId, label: 'Your documents folder' });
-        const idsId = folderId ? await idsFolderIdOf(backend.drive as DriveClient, folderId) : null;
-        if (idsId && idsId !== folderId) targets.push({ id: idsId, label: 'Your IDs folder' });
-        targets.push(...myDriveFiles);
-        const findings: DriveFinding[] = [];
-        let checked = 0;
-        for (const t of targets) {
-          try {
-            const perms = await backend.drive.listPermissions(t.id);
-            checked++;
-            const problems = permissionProblems(perms, session?.email ?? me?.email ?? '', partner?.email ?? null);
-            if (problems.length) findings.push({ fileId: t.id, label: t.label, problems });
-          } catch (e) {
-            if (googleSignals.report(e, 'drive')) throw e;
-            // A file that has gone (deleted in Drive) is not a sharing problem; skip it.
-          }
-        }
-        if (!cancelled) setDrive({ status: 'ok', findings, checkedCount: checked, error: null });
-      } catch (e) {
-        if (!cancelled) setDrive({ status: 'error', findings: [], checkedCount: 0, error: userMessageFor(e) });
-      }
-    })();
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- driveKey stands for the file list
-  }, [backend, driveConnected, driveKey, partner?.email, session?.email, nonce]);
-
   const runWriteTest = useCallback(async () => {
     const target = partner?.deadlinesCalendarId;
     if (!target) return;
@@ -167,9 +128,11 @@ export function useHealthChecks(): UseHealthChecks {
   }, [myRole, partnerRole, me, partner, nameOf, household, calendarConnected, google.grantedScopes, calendar, partnerRead, writeTest, drive]);
 
   const redCount = countRed(rows);
-  useEffect(() => { healthSignals.setRedCount(redCount); }, [redCount]);
+  // The Drive row is counted by DriveHealthProvider (app-wide), so leave it out here.
+  const redWithoutDrive = countRed(rows.filter((r) => r.id !== 'drive-permissions'));
+  useEffect(() => { healthSignals.setRedCount(redWithoutDrive); }, [redWithoutDrive]);
 
-  const recheck = useCallback(() => setNonce((n) => n + 1), []);
+  const recheck = useCallback(() => { setNonce((n) => n + 1); recheckDrive(); }, [recheckDrive]);
 
   return { rows, redCount, calendarList: calendar.list, calendarStatus: calendar.status, lastCheckedAt, recheck, runWriteTest, writeTestRunning };
 }

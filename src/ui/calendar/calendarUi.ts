@@ -2,13 +2,15 @@
  * Pure helpers for the calendar UI (ui-calendar-builder). No React, no I/O.
  * - Labels (time, calendar name), owner badges, task chips per view.
  * - Event form <-> Google event body (create / patch). Explicit timeZone, reminders.useDefault.
- * - Agenda day items (events + task chips) and @mantine/schedule event mapping.
+ * - Agenda day items (events + task chips) and the week / month grid's dates and labels.
  */
 import type { CalEvent, HHmm, ISODate, MergedEvent, Role, Task } from '../../domain/types';
 import type { GoogleEventBody } from '../../services/backend';
 import type { CalendarView } from '../../domain/calendarMerge';
 import { groupByDay } from '../../domain/calendarMerge';
-import { addDays, addMinutesLocal, daysBetween, dayjs, eventStartDate, isValidHHmm, isValidISODate, localDateTime, safeTimeZone } from '../../domain/time';
+import {
+  addDays, addMinutesLocal, daysBetween, dayjs, eventStartDate, formatTime, isValidHHmm, isValidISODate, localDateOf, localDateTime, safeTimeZone, zonedToInstant,
+} from '../../domain/time';
 
 // ---------- labels ----------
 
@@ -22,7 +24,11 @@ export function eventTimeLabel(event: Pick<CalEvent, 'allDay' | 'start' | 'end'>
   if (event.allDay) {
     const s = event.start.date;
     const e = event.end.date;
-    if (s && e && daysBetween(s, e) > 1) return `All day · until ${dayjs.utc(addDays(e, -1)).format('ddd D MMM')}`;
+    if (s && e && daysBetween(s, e) > 1) {
+      const a = dayjs.utc(s);
+      const b = dayjs.utc(addDays(e, -1));
+      return `All day · ${a.month() === b.month() ? a.format('D') : a.format('D MMM')}–${b.format('D MMM')}`;
+    }
     return 'All day';
   }
   if (!event.start.dateTime) return '';
@@ -72,7 +78,8 @@ export function tasksForView(tasks: Task[], view: CalendarView): Task[] {
   });
 }
 
-export type AgendaItem = { kind: 'event'; key: string; merged: MergedEvent } | { kind: 'task'; key: string; task: Task };
+/** `continued`: a multi-day event already shown in full on an earlier visible day. */
+export type AgendaItem = { kind: 'event'; key: string; merged: MergedEvent; continued?: boolean } | { kind: 'task'; key: string; task: Task };
 export interface AgendaDay { date: ISODate; items: AgendaItem[] }
 
 /**
@@ -87,16 +94,24 @@ export function agendaDays(events: MergedEvent[], tasks: Task[], zone: string, r
     if (l) l.push(item);
     else byDate.set(date, [item]);
   };
+  const shown = new Set<string>();
   for (const day of groupByDay(events, zone)) {
-    for (const m of day.events) push(day.date, { kind: 'event', key: `e:${m.key}`, merged: m });
+    if (day.date < range.from || day.date > range.to) continue;
+    for (const m of day.events) {
+      const continued = shown.has(m.key);
+      shown.add(m.key);
+      push(day.date, { kind: 'event', key: `e:${m.key}`, merged: m, ...(continued ? { continued: true } : {}) });
+    }
   }
-  const sortedTasks = [...tasks].sort((a, b) => {
-    const at = a.dueTime ?? '99:99';
-    const bt = b.dueTime ?? '99:99';
+  // Placed and ordered by the due time in the VIEWER's zone (a timed to-do is converted).
+  const placed = tasks.map((t) => ({ t, when: taskWhen(t, zone) })).filter((x): x is { t: Task; when: { date: ISODate; time: HHmm | null } } => x.when != null);
+  placed.sort((a, b) => {
+    const at = a.when.time ?? '99:99';
+    const bt = b.when.time ?? '99:99';
     if (at !== bt) return at < bt ? -1 : 1;
-    return a.title.localeCompare(b.title);
+    return a.t.title.localeCompare(b.t.title);
   });
-  for (const t of sortedTasks) if (t.dueDate) push(t.dueDate, { kind: 'task', key: `t:${t.id}`, task: t });
+  for (const { t, when } of placed) push(when.date, { kind: 'task', key: `t:${t.id}`, task: t });
   return [...byDate.entries()]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([date, items]) => ({ date, items }));
@@ -228,49 +243,56 @@ export function flagTargets(event: Pick<CalEvent, 'id' | 'recurringEventId' | 's
   return [event.id];
 }
 
-// ---------- @mantine/schedule mapping ----------
+// ---------- week / month grid ----------
 
-export interface GridItemPayload { kind: 'event' | 'task'; key: string }
-export interface GridItem { id: string; title: string; start: string; end: string; color: string; payload: GridItemPayload }
-
-const FMT = 'YYYY-MM-DD HH:mm:ss';
-
-/** Colour name in the Mantine theme for a row (ours = accent, A = terracotta, B = teal). */
-export function gridColor(m: MergedEvent): string {
-  if (m.event.source === 'ours' || m.people.length !== 1) return 'duo';
-  return m.people[0] === 'A' ? 'terracotta' : 'teal';
+/** When a to-do shows in `zone`: a timed to-do's due time is converted from its own zone. */
+export function taskWhen(task: Pick<Task, 'dueDate' | 'dueTime' | 'timeZone'>, zone: string): { date: ISODate; time: HHmm | null } | null {
+  if (!task.dueDate) return null;
+  if (!task.dueTime || !isValidHHmm(task.dueTime)) return { date: task.dueDate, time: null };
+  const instant = zonedToInstant(task.dueDate, task.dueTime, safeTimeZone(task.timeZone));
+  const z = safeTimeZone(zone);
+  return { date: localDateOf(instant, z), time: formatTime(instant, z) };
 }
 
-/** Events + task chips → @mantine/schedule events (wall-clock strings in `zone`). */
-export function toGridItems(events: MergedEvent[], tasks: Task[], zone: string): GridItem[] {
-  const z = safeTimeZone(zone);
-  const out: GridItem[] = [];
-  for (const m of events) {
-    const e = m.event;
-    let start: string;
-    let end: string;
-    if (e.allDay && e.start.date) {
-      const endDate = e.end.date && e.end.date > e.start.date ? e.end.date : addDays(e.start.date, 1);
-      start = `${e.start.date} 00:00:00`;
-      end = `${endDate} 00:00:00`;
-    } else if (e.start.dateTime) {
-      const s = dayjs(e.start.dateTime).tz(z);
-      const en = e.end.dateTime ? dayjs(e.end.dateTime).tz(z) : s.add(30, 'minute');
-      start = s.format(FMT);
-      end = (en.isAfter(s) ? en : s.add(15, 'minute')).format(FMT);
-    } else {
-      continue;
-    }
-    out.push({ id: `e:${m.key}`, title: eventTitle(e), start, end, color: gridColor(m), payload: { kind: 'event', key: m.key } });
-  }
-  for (const t of tasks) {
-    if (!t.dueDate) continue;
-    out.push({
-      id: `t:${t.id}`, title: `To-do: ${t.title}`, start: `${t.dueDate} 00:00:00`, end: `${addDays(t.dueDate, 1)} 00:00:00`,
-      color: 'gray', payload: { kind: 'task', key: t.id },
-    });
-  }
+export type GridView = 'week' | 'month';
+
+/** Monday of the week containing `date`. */
+export function mondayOf(date: ISODate): ISODate {
+  const dow = dayjs.utc(date).day(); // 0 = Sunday
+  return addDays(date, -((dow + 6) % 7));
+}
+
+/**
+ * Days the grid shows. Week: 7 days starting at `date` (the grid opens on today, so no column of
+ * empty past days). Month: whole Monday-start weeks covering `date`'s month.
+ */
+export function gridDates(view: GridView, date: ISODate): ISODate[] {
+  if (view === 'week') return Array.from({ length: 7 }, (_, i) => addDays(date, i));
+  const first = `${date.slice(0, 7)}-01`;
+  const last = dayjs.utc(first).endOf('month').format('YYYY-MM-DD');
+  const start = mondayOf(first);
+  const out: ISODate[] = [];
+  for (let d = start; d <= last || out.length % 7 !== 0; d = addDays(d, 1)) out.push(d);
   return out;
+}
+
+/** "23–29 Nov 2026", "28 Nov – 4 Dec 2026", "28 Dec 2026 – 3 Jan 2027"; month: "November 2026". */
+export function gridRangeLabel(view: GridView, dates: ISODate[]): string {
+  if (view === 'month') {
+    const mid = dates[Math.floor(dates.length / 2)] ?? dates[0] ?? '';
+    return mid ? dayjs.utc(mid).format('MMMM YYYY') : '';
+  }
+  const a = dayjs.utc(dates[0]);
+  const b = dayjs.utc(dates[dates.length - 1]);
+  if (a.year() !== b.year()) return `${a.format('D MMM YYYY')} – ${b.format('D MMM YYYY')}`;
+  if (a.month() !== b.month()) return `${a.format('D MMM')} – ${b.format('D MMM YYYY')}`;
+  return `${a.format('D')}–${b.format('D MMM YYYY')}`;
+}
+
+/** Where the grid moves on Previous / Next. */
+export function gridStep(view: GridView, date: ISODate, dir: -1 | 1): ISODate {
+  if (view === 'week') return addDays(date, 7 * dir);
+  return dayjs.utc(`${date.slice(0, 7)}-01`).add(dir, 'month').format('YYYY-MM-DD');
 }
 
 // ---------- view prefs (localStorage, try/catch) ----------

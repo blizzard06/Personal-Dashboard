@@ -6,7 +6,8 @@
 import type { Category, HHmm, ISODate, ListId, Role, Task, UserProfile } from '../../domain/types';
 import { buildTree } from '../../domain/categories';
 import { sortTasks } from '../../domain/tasks';
-import { minutesUntil, safeTimeZone, todayISO } from '../../domain/time';
+import { isValidHHmm, minutesUntil, safeTimeZone, todayISO } from '../../domain/time';
+import { DEFAULT_ALERT_TIME } from '../../domain/defaults';
 
 /** Group key for tasks without a (live) category. */
 export const UNCATEGORISED_KEY = 'uncategorised';
@@ -133,6 +134,39 @@ export function alertPreviewLine(assignees: Role[], nameOf: (r: Role) => string)
  * Warning for a due moment that is too close (< 1 hour) or already past. Date-only tasks are
  * reminded at `defaultAlertTime`. Returns null when there is nothing to warn about.
  */
+/** When a to-do has no due time, each assignee's reminder comes at THEIR default time, in THEIR zone (alerts.alertTiming). */
+export interface AssigneeAlertTime { role: Role; time: HHmm; zone: string }
+
+export function assigneeAlertTimes(
+  assignees: readonly Role[],
+  byRole: Partial<Record<Role, Pick<UserProfile, 'defaultAlertTime' | 'timeZone'>>>,
+  fallbackZone: string,
+): AssigneeAlertTime[] {
+  return assignees.map((role) => {
+    const p = byRole[role];
+    const time = p?.defaultAlertTime && isValidHHmm(p.defaultAlertTime) ? p.defaultAlertTime : DEFAULT_ALERT_TIME;
+    return { role, time, zone: safeTimeZone(p?.timeZone ?? fallbackZone) };
+  });
+}
+
+/**
+ * The "No time set" line under the reminder preview: one time when everyone's is the same (and in
+ * my zone), otherwise per person, e.g. "Ben: 08:00 (his time)".
+ */
+export function noTimeNote(times: AssigneeAlertTime[], me: Role, myZone: string, nameOf: (r: Role) => string): string {
+  if (times.length === 0) return '';
+  const first = times[0]!;
+  const same = times.every((t) => t.time === first.time && t.zone === first.zone);
+  const zoneNote = (t: AssigneeAlertTime) => (t.zone !== safeTimeZone(myZone) ? ` (${t.role === me ? 'your' : `${nameOf(t.role)}'s`} time)` : '');
+  if (same && times.length > 1) return `No time set, so the reminders come at ${first.time}${zoneNote(first)} on the day.`;
+  if (same) {
+    return first.role === me
+      ? `No time set, so the reminder comes at ${first.time}${zoneNote(first)} on the day.`
+      : `No time set, so ${nameOf(first.role)}'s reminder comes at ${first.time}${zoneNote(first)} on the day.`;
+  }
+  return `No time set: ${times.map((t) => `${t.role === me ? 'you' : nameOf(t.role)} at ${t.time}${zoneNote(t)}`).join(', ')} on the day.`;
+}
+
 export function dueSoonWarning(dueDate: ISODate | null, dueTime: HHmm | null, zone: string, now: Date, defaultAlertTime: HHmm): string | null {
   if (!dueDate) return null;
   const z = safeTimeZone(zone);

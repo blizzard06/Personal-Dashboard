@@ -243,12 +243,12 @@ export function useCalendar(view: CalendarView = 'everything'): UseCalendar {
     const hasEvents = Object.values(data.eventsBySource).some((l) => (l?.length ?? 0) > 0);
     if (!hasEvents) return { list: [], error: null };
     try {
-      return { list: mergeEvents(data.eventsBySource, { parentFlags, timeZone }), error: null };
+      return { list: mergeEvents(data.eventsBySource, { parentFlags, timeZone, viewer: session?.role ?? null }), error: null };
     } catch (e) {
       return { list: [], error: e instanceof Error ? e : new Error(String(e)) };
     }
     // data.flagsVersion is a dependency because the parent-flag cache is mutable.
-  }, [data.eventsBySource, data.flagsVersion, parentFlags, timeZone]);
+  }, [data.eventsBySource, data.flagsVersion, parentFlags, timeZone, session?.role]);
 
   const filtered = useMemo((): { list: MergedEvent[]; error: Error | null } => {
     if (mergedResult.list.length === 0) return { list: [], error: null };

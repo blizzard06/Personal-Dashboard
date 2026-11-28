@@ -110,6 +110,13 @@ export function createDemoDriveClient(deps: DemoDriveDeps): DriveClient {
       return folder.id;
     },
 
+    async findSubfolder(parentId, name) {
+      await begin();
+      const parent = mine(parentId);
+      if (!parent || parent.mimeType !== FOLDER_MIME) return null;
+      return deps.state().files.find((f) => f.mimeType === FOLDER_MIME && f.owner === deps.viewer() && f.name === name && !f.trashed && f.parents.includes(parentId))?.id ?? null;
+    },
+
     async ensureSubfolder(parentId, name) {
       await begin();
       const parent = mine(parentId);
@@ -177,10 +184,11 @@ export function createDemoDriveClient(deps: DemoDriveDeps): DriveClient {
       return f ? info(f) : null;
     },
 
-    async deleteFile(fileId) {
+    async deleteFile(fileId, o) {
       await begin();
       // Like live drive.file: a file I can't see (missing, trashed, the partner's) resolves.
       if (!mine(fileId)) return;
+      if (o?.permanent) { deps.mutate((s) => { s.files = s.files.filter((x) => x.id !== fileId); }); return; }
       deps.mutate((s) => { s.files = s.files.map((x) => (x.id === fileId ? { ...x, trashed: true } : x)); });
     },
   };

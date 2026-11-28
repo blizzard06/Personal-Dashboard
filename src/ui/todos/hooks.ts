@@ -1,5 +1,5 @@
 /** Small hooks for the To-dos screens. OWNER: ui-todos-builder. */
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { SnapshotMeta } from '../../services/backend';
 import type { Task } from '../../domain/types';
 import { useBackend } from '../../state/useBackend';
@@ -59,23 +59,27 @@ export function useFixAlert(): () => void {
 const PENDING_SLACK_MS = 5_000;
 
 /**
- * The store only reports pending writes per snapshot, not per task. Approximate per row: while
+ * Exact when the store reports pendingIds (Firestore: doc.metadata.hasPendingWrites). Otherwise
+ * the store only reports pending writes per snapshot, not per task. Approximate per row: while
  * the snapshot has pending writes, a task counts as "Not synced yet" when it was updated after
  * the moment the snapshot first became pending (minus a small slack).
  */
 export function usePendingSync(meta: SnapshotMeta): (task: Task) => boolean {
   const pending = meta.hasPendingWrites;
+  const ids = meta.pendingIds;
+  const exact = useMemo(() => (ids ? new Set(ids) : null), [ids]);
   const [since, setSince] = useState<number | null>(() => (pending ? Date.now() - PENDING_SLACK_MS : null));
   useEffect(() => {
     setSince(pending ? Date.now() - PENDING_SLACK_MS : null);
   }, [pending]);
   return useCallback(
     (task: Task) => {
+      if (exact) return exact.has(task.id);
       if (!pending) return false;
       if (since == null) return true;
       const t = Date.parse(task.updatedAt);
       return Number.isNaN(t) || t >= since;
     },
-    [pending, since],
+    [pending, since, exact],
   );
 }

@@ -22,18 +22,19 @@ export function StatusSlot() {
   const [connectError, setConnectError] = useState<string | null>(null);
   if (!top) return null;
 
-  const connectNow = () => {
+  const connectNow = (then?: () => void) => {
     const p = connect('calendar'); // first call in the tap
     setConnectError(null);
     void p.then((r) => {
       if (!r.ok && r.error.kind !== 'wrong-account') setConnectError(r.error.message);
+      if (r.ok) then?.();
     });
   };
   const onAction = () => {
     const a = top.action;
     if (a.type === 'connect-calendar') connectNow();
     else if (a.type === 'navigate') navigate(a.to);
-    else if (!backend.tokens.hasToken('calendar')) connectNow();
+    else if (!backend.tokens.hasToken('calendar')) connectNow(() => runNow({ manual: true }));
     else runNow({ manual: true });
   };
   const color = top.tone === 'danger' ? 'red' : 'yellow';

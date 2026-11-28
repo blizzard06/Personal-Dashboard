@@ -19,7 +19,6 @@
     "@mantine/dates": "9.8.0",
     "@mantine/hooks": "9.8.0",
     "@mantine/notifications": "9.8.0",
-    "@mantine/schedule": "9.8.0",
     "@tabler/icons-react": "3.51.0",
     "dayjs": "1.11.23",
     "firebase": "13.3.0",

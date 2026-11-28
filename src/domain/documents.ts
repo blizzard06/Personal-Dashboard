@@ -208,7 +208,9 @@ export function renewalSync(
   categories: Category[],
 ): RenewalSync {
   const desired = renewalTaskFor(doc, household, profiles, categories);
-  const current = existing && existing.deletedAt == null ? existing : null;
+  // Only a task that really is this document's renewal counts (sourceDocId is immutable: an
+  // ordinary task that renewalTaskId happens to point at is never turned into one).
+  const current = existing && existing.deletedAt == null && existing.sourceDocId === doc.id ? existing : null;
   if (!desired) {
     return current && current.status === 'open' ? { kind: 'remove', taskId: current.id } : { kind: 'none' };
   }
@@ -230,7 +232,6 @@ export function renewalSync(
     if (current.timeZone !== desired.timeZone) patch.timeZone = desired.timeZone;
   }
   if (current.categoryId == null && desired.categoryId != null) patch.categoryId = desired.categoryId;
-  if (current.sourceDocId !== doc.id) patch.sourceDocId = doc.id;
   return Object.keys(patch).length ? { kind: 'update', taskId: current.id, patch } : { kind: 'none' };
 }
 

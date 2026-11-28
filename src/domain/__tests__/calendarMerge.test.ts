@@ -115,6 +115,40 @@ describe('mergeEvents', () => {
     expect(rows[0]?.inOurs).toBe(false);
   });
 
+  it('B viewing a joint invite organised by A gets B’s own copy (to share / edit / delete)', () => {
+    const aCopy = ev({ id: 'inv', calendarId: 'a@example.com', source: 'A', iCalUID: 'joint@x', organizerSelf: true, selfResponse: 'accepted' });
+    const bCopy = ev({ id: 'inv', calendarId: 'b@example.com', source: 'B', iCalUID: 'joint@x', organizerSelf: false, selfResponse: 'accepted' });
+    const asB = mergeEvents({ A: [aCopy], B: [bCopy] }, { ...opts, viewer: 'B' });
+    expect(asB[0]?.event).toBe(bCopy);
+    expect(asB[0]?.copies).toEqual([aCopy, bCopy]);
+    expect(mergeEvents({ A: [aCopy], B: [bCopy] }, { ...opts, viewer: 'A' })[0]?.event).toBe(aCopy);
+  });
+
+  it('flaggedBy says whose copy is in Ours, so the viewer only sees "Stop showing" for their own flag', () => {
+    const aCopy = ev({ id: 'inv', calendarId: 'a@example.com', source: 'A', iCalUID: 'joint@y', showOnShared: '1' });
+    const bCopy = ev({ id: 'inv', calendarId: 'b@example.com', source: 'B', iCalUID: 'joint@y', showOnShared: null });
+    const row = mergeEvents({ A: [aCopy], B: [bCopy] }, { ...opts, viewer: 'B' })[0]!;
+    expect(row.inOurs).toBe(true);
+    expect(row.flaggedBy).toEqual(['A']);
+  });
+
+  it('the viewer’s declined copy does not beat a going copy; Ours still wins', () => {
+    const aCopy = ev({ id: 'inv', source: 'A', iCalUID: 'j3', organizerSelf: true, selfResponse: 'accepted' });
+    const bCopy = ev({ id: 'inv', calendarId: 'b', source: 'B', iCalUID: 'j3', organizerSelf: false, selfResponse: 'declined' });
+    expect(mergeEvents({ A: [aCopy], B: [bCopy] }, { ...opts, viewer: 'B' })[0]?.event).toBe(aCopy);
+    const oCopy = ev({ id: 'inv', calendarId: 'ours', source: 'ours', iCalUID: 'j4' });
+    const b2 = ev({ id: 'inv', calendarId: 'b', source: 'B', iCalUID: 'j4' });
+    expect(mergeEvents({ ours: [oCopy], B: [b2] }, { ...opts, viewer: 'B' })[0]?.event).toBe(oCopy);
+  });
+
+  it("treats a bare event on the partner's calendar (no title, notes or place) as private", () => {
+    const bare = ev({ id: 'p1', calendarId: 'b', source: 'B', iCalUID: 'p1', summary: '', description: '', location: '' });
+    expect(mergeEvents({ B: [bare] }, { ...opts, viewer: 'A' })[0]?.event.isPrivateHidden).toBe(true);
+    // Not on my own calendar, and not without a viewer.
+    expect(mergeEvents({ B: [bare] }, { ...opts, viewer: 'B' })[0]?.event.isPrivateHidden).toBe(false);
+    expect(mergeEvents({ B: [bare] }, opts)[0]?.event.isPrivateHidden).toBe(false);
+  });
+
   it('prefers the organiser copy even when it is B’s', () => {
     const aCopy = ev({ id: 'inv', source: 'A', iCalUID: 'j2', organizerSelf: false });
     const bCopy = ev({ id: 'inv', calendarId: 'b', source: 'B', iCalUID: 'j2', organizerSelf: true });

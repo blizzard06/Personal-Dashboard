@@ -15,7 +15,7 @@ import {
   type User,
 } from 'firebase/auth';
 import type { AuthService, Session, Unsub } from '../backend';
-import { roleForEmail } from '../../config';
+import { roleForEmail, roleForEmailHash } from '../../config';
 import type { FirebaseHandles } from './firebaseApp';
 
 /** True on iPhone/iPad when launched from the home screen (popups do not work there). */
@@ -79,17 +79,27 @@ function epochSeconds(raw: unknown, fallbackIso: string | undefined): number {
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
 }
 
-async function sessionFor(user: User, allowedEmails: string[]): Promise<Session> {
+async function sessionFor(user: User, opts: AuthAllowlist): Promise<Session> {
   const email = (user.email ?? '').trim().toLowerCase();
   const res = await user.getIdTokenResult();
   const claims = res.claims as Record<string, unknown> & { firebase?: { sign_in_provider?: string } };
   const verified = claims.email_verified === true || user.emailVerified;
   const provider = claims.firebase?.sign_in_provider ?? res.signInProvider ?? null;
-  const role = verified && provider === 'google.com' ? roleForEmail(email, allowedEmails) : null;
+  const allowed = verified && provider === 'google.com';
+  const role = !allowed ? null
+    : opts.allowedEmailHashes?.length ? await roleForEmailHash(email, opts.allowedEmailHashes)
+      : roleForEmail(email, opts.allowedEmails ?? []);
   return { uid: user.uid, email, role, authTime: epochSeconds(claims.auth_time, res.authTime) };
 }
 
-export function createAuthService(h: FirebaseHandles, opts: { allowedEmails: string[] }): AuthService {
+/** The allowlist: hashes in production builds (no plain addresses in the bundle); plain emails in tests. */
+export interface AuthAllowlist {
+  allowedEmailHashes?: string[]; allowedEmails?: string[];
+  /** After Firebase sign-out: wipe the local Firestore cache and reload (live backend). */
+  afterSignOut?: () => Promise<void>;
+}
+
+export function createAuthService(h: FirebaseHandles, opts: AuthAllowlist): AuthService {
   let current: Session | null = null;
   let known = false;
   let seq = 0;
@@ -114,7 +124,7 @@ export function createAuthService(h: FirebaseHandles, opts: { allowedEmails: str
       emit();
       return;
     }
-    sessionFor(user, opts.allowedEmails).then(
+    sessionFor(user, opts).then(
       (s) => {
         if (mySeq !== seq) return;
         current = s;
@@ -161,6 +171,7 @@ export function createAuthService(h: FirebaseHandles, opts: { allowedEmails: str
     },
     async signOut() {
       await fbSignOut(h.auth);
+      await opts.afterSignOut?.();
     },
   };
 }

@@ -2,11 +2,46 @@
 .duo-cal-row { transition: background-color 120ms ease; }
 .duo-cal-row:hover { background: var(--duo-surface-muted); }
 .duo-cal-day + .duo-cal-day { border-top: 1px solid var(--duo-border); }
-.duo-cal-grid .mantine-ScheduleEvent-event,
-.duo-cal-grid [data-event] { font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .duo-cal-row { transition: none; } }
 
-/* Integrator: the page already has the Agenda / Week / Month switch, so hide the grid's own copy,
-   and keep weekend day numbers in the normal text colour (calm, no red). */
-.duo-cal-grid .mantine-ScheduleHeader-viewSelect,
-.duo-cal-grid [class*="m_5998194a"] { display: none !important; }
-.duo-cal-grid [data-weekend]:not([data-outside]) { color: inherit; }
+/* Week / month grid (desktop). */
+.duo-grid-head, .duo-grid-body { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.duo-grid-head { padding-bottom: 4px; }
+.duo-grid-body { border-top: 1px solid var(--duo-border); border-left: 1px solid var(--duo-border); }
+.duo-grid-day {
+  border-right: 1px solid var(--duo-border); border-bottom: 1px solid var(--duo-border);
+  padding: 4px; min-width: 0; display: flex; flex-direction: column; gap: 2px;
+}
+.duo-grid-week .duo-grid-day { min-height: 320px; }
+.duo-grid-month .duo-grid-day { min-height: 88px; }
+.duo-grid-day[data-today] { background: var(--duo-surface-muted); }
+.duo-grid-day[data-outside] .duo-grid-daynum { color: var(--duo-text-muted); }
+.duo-grid-dayhead { display: flex; align-items: center; min-height: 32px; padding: 0 4px; border-radius: 6px; }
+.duo-grid-dayhead:hover { background: var(--duo-surface-muted); }
+.duo-grid-daynum { font-size: 13px; font-weight: 600; color: var(--duo-text); padding: 2px 8px; border-radius: 999px; }
+.duo-grid-daynum[data-today] { background: var(--duo-accent); color: var(--duo-on-person); }
+.duo-grid-day[data-selected] .duo-grid-dayhead { outline: 1px solid var(--duo-border); }
+.duo-grid-items { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+
+.duo-grid-item {
+  display: block; width: 100%; min-width: 0; text-align: left; border-radius: 6px;
+  padding: 3px 6px; font-size: 12px; line-height: 1.35; color: var(--duo-text);
+}
+.duo-grid-event {
+  background: color-mix(in srgb, var(--duo-item-colour) 16%, transparent);
+  border-left: 3px solid var(--duo-item-colour);
+}
+.duo-grid-event:hover { background: color-mix(in srgb, var(--duo-item-colour) 26%, transparent); }
+.duo-grid-event[data-declined] .duo-grid-title { text-decoration: line-through; color: var(--duo-text-muted); }
+.duo-grid-task { border: 1px dashed var(--duo-border); }
+.duo-grid-task:hover { background: var(--duo-surface-muted); }
+.duo-grid-line { display: flex; align-items: flex-start; gap: 4px; min-width: 0; }
+.duo-grid-time { flex: none; font-variant-numeric: tabular-nums; color: var(--duo-text-muted); }
+.duo-grid-title { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; font-weight: 500; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.duo-grid-title[data-lines="1"] { -webkit-line-clamp: 1; }
+.duo-grid-title[data-private] { font-style: italic; color: var(--duo-text-muted); }
+.duo-grid-badges { flex: none; display: inline-flex; gap: 2px; }
+.duo-grid-crumb { display: block; color: var(--duo-text-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.duo-grid-more { font-size: 12px; color: var(--duo-accent); padding: 2px 6px; border-radius: 6px; min-height: 24px; }
+.duo-grid-more:hover { background: var(--duo-surface-muted); }
+.duo-grid-item:focus-visible, .duo-grid-dayhead:focus-visible, .duo-grid-more:focus-visible { outline: 2px solid var(--duo-focus); outline-offset: 1px; }

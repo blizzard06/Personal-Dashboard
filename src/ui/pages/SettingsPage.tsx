@@ -9,6 +9,7 @@ import {
   Accordion, Alert, Anchor, Box, Button, Code, Group, List, SegmentedControl, Select, Stack, Text, TextInput, Title, useMantineColorScheme,
   type MantineColorScheme,
 } from '@mantine/core';
+import { TimePicker } from '@mantine/dates';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Role, UserProfile } from '../../domain/types';
 import { browserTimeZone, formatRelative, isValidHHmm, isValidTimeZone } from '../../domain/time';
@@ -118,11 +119,13 @@ function ProfileSection({ me }: { me: UserProfile }) {
         comboboxProps={{ withinPortal: true }}
         limit={60}
       />
-      <TextInput
+      <TimePicker
         label="Default alert time"
-        type="time"
+        format="24h"
+        hoursInputLabel="Hours"
+        minutesInputLabel="Minutes"
         value={alertTime}
-        onChange={(e) => setAlertTime(e.currentTarget.value)}
+        onChange={(val) => setAlertTime(val.slice(0, 5))}
         error={errors.time}
         description="To-dos with a date but no time remind you at this time."
         maw={220}
@@ -131,7 +134,7 @@ function ProfileSection({ me }: { me: UserProfile }) {
         <Text size="sm" fw={500} mb={4} id="phone-app-label">Calendar app on your phone</Text>
         <SegmentedControl
           aria-labelledby="phone-app-label"
-          data={[{ value: 'google', label: 'Google Calendar' }, { value: 'apple', label: 'Apple Calendar' }, { value: 'other', label: 'Other' }]}
+          data={[{ value: 'google', label: 'Google' }, { value: 'apple', label: 'Apple' }, { value: 'other', label: 'Other' }]}
           value={app ?? ''}
           onChange={(val) => setApp(val as UserProfile['phoneCalendarApp'])}
           fullWidth
@@ -143,10 +146,7 @@ function ProfileSection({ me }: { me: UserProfile }) {
       <Group>
         <Button mih={44} onClick={() => void save()} loading={saving} disabled={!dirty}>Save profile</Button>
       </Group>
-      <Text size="xs" c="dimmed">
-        {`Signed in as ${session?.email ?? me.email}. Account ID (for the security rules): `}
-        <Code>{me.uid}</Code>
-      </Text>
+      <Text size="xs" c="dimmed">{`Signed in as ${session?.email ?? me.email}.`}</Text>
     </Stack>
   );
 }
@@ -195,7 +195,7 @@ function GoogleSection() {
       </Group>
       <Text size="xs" c="dimmed">
         The connection is kept in memory only, so you tap to reconnect after the app has been closed. To remove the app's access completely, use{' '}
-        <Anchor href={LINKS.permissions} target="_blank" rel="noopener noreferrer" size="xs">Google account permissions</Anchor>.
+        <Anchor href={LINKS.permissions} target="_blank" rel="noopener noreferrer" size="xs" underline="always">Google account permissions</Anchor>.
       </Text>
       <ConfirmSheet
         opened={confirmDisconnect}
@@ -387,7 +387,7 @@ function RunbookSection({ partnerName }: { partnerName: string }) {
           <Accordion.Panel>
             <List size="sm" spacing={4} type="ordered">
               <List.Item>On another device, open your Google Account → Security → Your devices, and sign out the lost phone.</List.Item>
-              <List.Item>Revoke the dashboard at <Anchor href={LINKS.permissions} target="_blank" rel="noopener noreferrer">Google account permissions</Anchor>.</List.Item>
+              <List.Item>Revoke the dashboard at <Anchor href={LINKS.permissions} target="_blank" rel="noopener noreferrer" underline="always">Google account permissions</Anchor>.</List.Item>
               <List.Item>Here, in Settings, tap "Sign out other devices".</List.Item>
               <List.Item>Nothing sensitive is stored in the app on the phone; Google tokens live in memory only.</List.Item>
             </List>

@@ -15,23 +15,26 @@
  *          accent 7.49, person-a 7.04, person-b 8.20, warning 8.39, danger 7.28
  *          #1B1A18 on person-a 7.04, on person-b 8.20, on accent 7.49
  */
-import { createTheme, type CSSVariablesResolver, type MantineColorsTuple, type MantineThemeOverride } from '@mantine/core';
+import {
+  createTheme, defaultVariantColorsResolver, parseThemeColor, type CSSVariablesResolver, type MantineColorsTuple, type MantineThemeOverride,
+  type VariantColorsResolver,
+} from '@mantine/core';
 import type { Role } from '../domain/types';
 
 export type TokenName =
   | 'surface' | 'surface-muted' | 'border' | 'text' | 'text-muted' | 'accent'
-  | 'person-a' | 'person-b' | 'shared' | 'warning' | 'danger' | 'focus' | 'on-person';
+  | 'person-a' | 'person-b' | 'shared' | 'warning' | 'danger' | 'focus' | 'on-person' | 'success';
 
 export const tokens: Record<'light' | 'dark', Record<TokenName, string>> = {
   light: {
     surface: '#FBFAF7', 'surface-muted': '#F3F1EC', border: '#E4E1DA', text: '#2E2C28', 'text-muted': '#66625A',
     accent: '#4655A8', 'person-a': '#B04F33', 'person-b': '#14716F', shared: '#4655A8',
-    warning: '#8F5A00', danger: '#B3261E', focus: '#4655A8', 'on-person': '#FFFFFF',
+    warning: '#8F5A00', danger: '#B3261E', focus: '#4655A8', 'on-person': '#FFFFFF', success: '#2B7A3D',
   },
   dark: {
     surface: '#1B1A18', 'surface-muted': '#252321', border: '#363431', text: '#ECEAE5', 'text-muted': '#A8A398',
     accent: '#9AA6EC', 'person-a': '#E58F72', 'person-b': '#5CC2BC', shared: '#9AA6EC',
-    warning: '#E3AA4F', danger: '#F28B82', focus: '#AEB8F2', 'on-person': '#1B1A18',
+    warning: '#E3AA4F', danger: '#F28B82', focus: '#AEB8F2', 'on-person': '#1B1A18', success: '#6FD08C',
   },
 };
 
@@ -50,16 +53,44 @@ const duo: MantineColorsTuple = [
 const terracotta: MantineColorsTuple = [
   '#FBEFEA', '#F5DCD2', '#EDBBA8', '#E58F72', '#D8745A', '#C96246', '#B04F33', '#94412A', '#783522', '#5C2819',
 ];
+/** Mantine 'red' mapped to the danger token: index 6 = light danger, index 3 = dark danger. */
+const red: MantineColorsTuple = [
+  '#FCEEEE', '#F9DCDA', '#F4B8B4', '#F28B82', '#E5675D', '#CC4136', '#B3261E', '#961F19', '#7A1914', '#5E130F',
+];
 const teal: MantineColorsTuple = [
   '#E6F4F3', '#C9E8E6', '#97D4D0', '#5CC2BC', '#38A6A0', '#1F8C87', '#14716F', '#105C5A', '#0C4847', '#083433',
 ];
+
+/**
+ * Filled controls in our own colours take their text colour from the scheme: white on the light
+ * accent, #1B1A18 on the dark accent (#9AA6EC: 7.49:1, where white is 2.32:1). Mantine's
+ * autoContrast decides from the LIGHT shade only, so it can't do this by itself.
+ */
+const OWN_COLOURS = new Set(['duo', 'red', 'terracotta', 'teal']);
+const variantColorResolver: VariantColorsResolver = (input) => {
+  const base = defaultVariantColorsResolver(input);
+  const parsed = parseThemeColor({ color: input.color || input.theme.primaryColor, theme: input.theme });
+  if (!parsed.isThemeColor) return base;
+  if (input.variant === 'filled') return OWN_COLOURS.has(parsed.color) ? { ...base, color: 'var(--duo-on-person)' } : base;
+  // Quiet red actions (Delete) keep the danger token in both schemes (Mantine's dark "light"
+  // colour for red is a near-white tint).
+  if (parsed.color === 'red' && (input.variant === 'subtle' || input.variant === 'light' || input.variant === 'outline')) {
+    return { ...base, color: 'var(--duo-danger)', ...(input.variant === 'outline' ? { border: '1px solid var(--duo-danger)' } : {}) };
+  }
+  return base;
+};
 
 export const FONT_STACK = 'Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 
 export const theme: MantineThemeOverride = createTheme({
   primaryColor: 'duo',
   primaryShade: { light: 6, dark: 3 },
-  colors: { duo, terracotta, teal },
+  colors: { duo, terracotta, teal, red },
+  // Filled controls pick dark or light text by luminance: in dark mode the accent (#9AA6EC) gets
+  // #1B1A18-ish text (7.49:1) instead of white (2.32:1).
+  autoContrast: true,
+  luminanceThreshold: 0.3,
+  variantColorResolver,
   fontFamily: FONT_STACK,
   headings: {
     fontFamily: FONT_STACK,
@@ -89,6 +120,8 @@ export const theme: MantineThemeOverride = createTheme({
     Card: { defaultProps: { withBorder: true, shadow: 'none', padding: 'md' } },
     Button: { defaultProps: { radius: 'md' } },
     Modal: { defaultProps: { radius: 'md', centered: true } },
+    // ≥44 px targets: every segmented choice is at least 44 px tall (label 40 + root padding).
+    SegmentedControl: { defaultProps: { size: 'md' }, styles: { label: { minHeight: 40, display: 'flex', alignItems: 'center', justifyContent: 'center' } } },
   },
   other: { desktopBreakpointPx: 900, touchTargetPx: 44 },
 });

@@ -52,8 +52,9 @@ describe('TodosPage', () => {
     expect(within(lists).getByRole('radio', { name: 'Asha' })).toBeChecked();
     expect(within(lists).getByRole('radio', { name: 'Ben' })).toBeInTheDocument();
     expect(within(lists).getByRole('radio', { name: 'Ours' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /🏠 Home/ })).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByRole('group', { name: 'Home › Repairs' })).toBeInTheDocument();
+    // Home has no direct to-dos: one header per sub-category, "🏠 Home › Repairs".
+    expect(screen.getByRole('button', { name: /🏠 Home › Repairs/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('region', { name: 'Home › Repairs' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Uncategorised/ })).toBeInTheDocument();
     expect(screen.queryByText('Ben gym bag')).not.toBeInTheDocument();
     expect(screen.queryByText('Renew car insurance')).not.toBeInTheDocument();
@@ -128,16 +129,20 @@ describe('TodosPage', () => {
 });
 
 describe('CategoryManager', () => {
-  it('reorders with up/down buttons', async () => {
+  it('reorders with Move up / Move down in the row menu', async () => {
     const { backend } = renderPage();
     const spy = vi.spyOn(backend.store, 'updateCategory');
     fireEvent.click(await screen.findByRole('button', { name: 'Categories' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Move Money up' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'More actions for Money' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move up' }));
     await waitFor(() => {
       expect(spy).toHaveBeenCalledWith('starter-money', { sortOrder: 1 });
       expect(spy).toHaveBeenCalledWith('starter-home', { sortOrder: 2 });
     });
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Move Money up' })).toBeDisabled());
+    // Now first: the menu no longer offers Move up.
+    fireEvent.click(await screen.findByRole('button', { name: 'More actions for Money' }));
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: 'Move up' })).not.toBeInTheDocument());
+    expect(screen.getByRole('menuitem', { name: 'Move down' })).toBeInTheDocument();
   });
 
   it('deletes after asking where the to-dos go and about sub-categories', async () => {

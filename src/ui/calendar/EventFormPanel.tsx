@@ -4,12 +4,13 @@
  * token request (if needed) starts inside the gesture.
  */
 import { Alert, Button, Group, SegmentedControl, Stack, Switch, Text, TextInput, Textarea } from '@mantine/core';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { CalEvent } from '../../domain/types';
 import { useProfiles } from '../../state/useProfiles';
 import { useToast } from '../../state/useToast';
 import { endsNextDay, validateEventForm, type EventForm, type EventFormErrors, type EventTarget } from './calendarUi';
 import { useEventActions } from './useEventActions';
+import { SheetFooter } from '../components/ResponsiveSheet';
 
 export interface EventFormPanelProps {
   initial: EventForm;
@@ -17,9 +18,11 @@ export interface EventFormPanelProps {
   editing?: CalEvent;
   onDone: () => void;
   onCancel: () => void;
+  /** Unsaved input, so the sheet asks before discarding it. */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
-export function EventFormPanel({ initial, editing, onDone, onCancel }: EventFormPanelProps) {
+export function EventFormPanel({ initial, editing, onDone: done, onCancel: cancel, onDirtyChange }: EventFormPanelProps) {
   const { nameOf, myRole } = useProfiles();
   const actions = useEventActions();
   const toast = useToast();
@@ -29,6 +32,12 @@ export function EventFormPanel({ initial, editing, onDone, onCancel }: EventForm
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const set = <K extends keyof EventForm>(k: K, value: EventForm[K]) => setForm((f) => ({ ...f, [k]: value }));
+  const [start] = useState(form);
+  const dirty = JSON.stringify(form) !== JSON.stringify(start);
+  useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+  const onDone = () => { onDirtyChange?.(false); done(); };
+  const onCancel = () => { onDirtyChange?.(false); cancel(); };
 
   const myName = myRole ? nameOf(myRole) : 'Me';
   const oursReady = actions.targets.ours != null;
@@ -107,10 +116,10 @@ export function EventFormPanel({ initial, editing, onDone, onCancel }: EventForm
       <Textarea label="Notes" value={form.notes} onChange={(e) => set('notes', e.currentTarget.value)} autosize minRows={2} maxRows={6} maxLength={4000} />
       {recurring ? <Text size="xs" c="dimmed">Changes apply to this event only. To change every event in the series, open it in Google Calendar.</Text> : null}
       {saveError ? <Alert color="red" variant="light" role="alert" title="Couldn’t save the event">{saveError}</Alert> : null}
-      <Group justify="flex-end" gap="sm" mt="xs">
+      <SheetFooter>
         <Button variant="default" onClick={onCancel} mih={44}>Cancel</Button>
         <Button onClick={onSave} loading={busy} mih={44}>{editing ? 'Save changes' : 'Add event'}</Button>
-      </Group>
+      </SheetFooter>
     </Stack>
   );
 }

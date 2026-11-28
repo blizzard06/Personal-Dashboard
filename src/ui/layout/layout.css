@@ -12,3 +12,16 @@
 }
 .duo-tab[data-active] { color: var(--duo-accent); }
 .duo-tab:active { background: var(--duo-surface-muted); }
+
+.duo-tab-addslot { justify-content: center; }
+.duo-tab-add { box-shadow: var(--mantine-shadow-sm); transform: translateY(-6px); }
+@media (prefers-reduced-motion: reduce) { .duo-tab-add { transition: none; } }
+/* Keep the focus ring inside the sidebar's scroll area (it clips the right edge otherwise). */
+.duo-nav .mantine-NavLink-root:focus-visible { outline-offset: -2px; }
+
+/* Demo pill: below 360 px only "Demo" shows (the full sentence stays for screen readers). */
+.duo-demo-short, .duo-demo-short-sr { display: none; }
+@media (max-width: 359px) {
+  .duo-demo-short, .duo-demo-short-sr { display: inline; }
+  .duo-demo-long { display: none; }
+}

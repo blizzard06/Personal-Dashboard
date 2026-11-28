@@ -5,7 +5,8 @@
  * Live reads (calendar list, partner-calendar probe, Drive permissions) are gathered by
  * useHealthChecks; the write test runs only on demand (critique: no churn on every open).
  */
-import type { CalendarListEntry, DrivePermission } from '../../services/backend';
+import type { CalendarListEntry } from '../../services/backend';
+import type { DriveHealthInput } from '../../services/driveHealth';
 import type { Household, Role, UserProfile } from '../../domain/types';
 import { missingScopes, scopeLabel } from '../../services/google/scopes';
 import { formatRelative } from '../../domain/time';
@@ -38,14 +39,8 @@ export interface CalendarHealthInput {
   error: string | null;
 }
 
-export interface DriveFinding { fileId: string; label: string; problems: string[] }
-
-export interface DriveHealthInput {
-  status: 'no-token' | 'loading' | 'ok' | 'error' | 'not-used';
-  findings: DriveFinding[];
-  checkedCount: number;
-  error: string | null;
-}
+export type { DriveFinding, DriveHealthInput } from '../../services/driveHealth';
+export { permissionProblems } from '../../services/driveHealth';
 
 export interface HealthInput {
   myRole: Role;
@@ -96,27 +91,6 @@ const reminderList = (c: CalendarListEntry) => [...c.defaultReminders].sort((a, 
 const readable = (c: CalendarListEntry) => ['owner', 'writer', 'reader'].includes(c.accessRole);
 
 /** Problems with one file's/folder's permissions: anything beyond me (owner) and the partner as reader. */
-export function permissionProblems(perms: DrivePermission[], myEmail: string, partnerEmail: string | null): string[] {
-  const me = myEmail.toLowerCase();
-  const partner = partnerEmail?.toLowerCase() ?? null;
-  const out: string[] = [];
-  for (const p of perms) {
-    if (p.type === 'anyone') out.push('Anyone with the link can open it');
-    else if (p.type === 'domain') out.push('Everyone in an organisation can open it');
-    else if (p.type === 'group') out.push(`Shared with a Google group${p.emailAddress ? ` (${p.emailAddress})` : ''}`);
-    else {
-      const email = p.emailAddress?.toLowerCase() ?? '';
-      if (email === me) continue;
-      if (partner && email === partner) {
-        if (p.role !== 'reader' && p.role !== 'commenter') out.push(`${email} can edit it (should be "Viewer")`);
-        continue;
-      }
-      out.push(`Shared with ${email || 'another account'}`);
-    }
-  }
-  return out;
-}
-
 function calendarUnknown(input: HealthInput): { state: HealthState; detail: string; action?: HealthRow['action'] } | null {
   const c = input.calendar;
   if (!input.calendarConnected || c.status === 'no-token') return { state: 'unknown', detail: 'Connect Google Calendar on this device to check.', action: 'connect-calendar' };
@@ -259,13 +233,26 @@ export function buildHealthRows(input: HealthInput): HealthRow[] {
     const id = 'drive-permissions';
     const title = 'Your Drive documents are shared only with ' + partnerName;
     const d = input.drive;
-    if (d.status === 'not-used') rows.push({ id, title, who: myRole, state: 'unknown', detail: "You haven't stored any documents in Drive yet.", fix: null });
+    if (d.status === 'not-used' && (d.linkOnly?.length ?? 0) === 0) rows.push({ id, title, who: myRole, state: 'unknown', detail: "You haven't stored any documents in Drive yet.", fix: null });
     else if (d.status === 'no-token') rows.push({ id, title, who: myRole, state: 'unknown', detail: 'Connect Google Drive on this device to check who can open your files.', fix: null, action: 'connect-drive' });
     else if (d.status === 'loading') rows.push({ id, title, who: myRole, state: 'unknown', detail: 'Checking…', fix: null });
     else if (d.status === 'error') rows.push({ id, title, who: myRole, state: 'unknown', detail: d.error ?? "Couldn't read the Drive permissions.", fix: null, action: 'recheck' });
     else if (d.findings.length > 0) {
       const lines = d.findings.map((f) => `${f.label}: ${f.problems.join('; ')}`).join('. ');
       rows.push({ id, title, who: myRole, state: 'red', detail: lines, fix: { text: `In Google Drive, open each item → Share. Set "General access" to "Restricted" and remove everyone except ${partnerName} (Viewer).`, link: { href: LINKS.drive, label: 'Open Google Drive' } }, action: 'recheck' });
+    } else if ((d.unchecked?.length ?? 0) > 0 || (d.linkOnly?.length ?? 0) > 0) {
+      // Never green for what couldn't be checked.
+      const parts: string[] = [];
+      const lo = d.linkOnly ?? [];
+      const un = d.unchecked ?? [];
+      if (lo.length) parts.push(`${lo.length} ID file${lo.length === 1 ? ' was' : 's were'} added by link, so the dashboard can't check ${lo.length === 1 ? 'its' : 'their'} sharing: ${lo.join(', ')}.`);
+      if (un.length) parts.push(`Couldn't check ${un.join(', ')}.`);
+      if (d.checkedCount > 0) parts.push(`The other ${d.checkedCount} item${d.checkedCount === 1 ? ' is' : 's are'} shared only with ${partnerName}.`);
+      rows.push({
+        id, title, who: myRole, state: 'amber', detail: parts.join(' '),
+        fix: { text: `Open each one in Google Drive → Share and check "General access" is "Restricted" and only ${partnerName} is listed (Viewer). Or upload the scan through the dashboard so it goes into your IDs folder and is checked automatically.`, link: { href: LINKS.drive, label: 'Open Google Drive' } },
+        action: 'recheck',
+      });
     } else rows.push({ id, title, who: myRole, state: 'green', detail: `Checked your folder and ${d.checkedCount} item${d.checkedCount === 1 ? '' : 's'}: only you and ${partnerName}.`, fix: null });
   }
 

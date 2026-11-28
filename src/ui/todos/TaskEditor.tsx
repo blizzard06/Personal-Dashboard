@@ -14,10 +14,10 @@
 import {
   Alert, Button, Group, SegmentedControl, Stack, Text, TextInput, Textarea, UnstyledButton,
 } from '@mantine/core';
-import { DatePickerInput, TimeInput } from '@mantine/dates';
+import { DatePickerInput, TimePicker } from '@mantine/dates';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconAlertTriangle, IconBell, IconBellOff, IconX } from '@tabler/icons-react';
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ISODate, ListId, Role, Task } from '../../domain/types';
 import { assigneesForList, canEditTask, listChangeEffect } from '../../domain/tasks';
 import { addDays, browserTimeZone, formatDueLabel, isValidHHmm, isValidISODate, safeTimeZone, todayISO } from '../../domain/time';
@@ -27,16 +27,17 @@ import { useTasks } from '../../state/useTasks';
 import { useProfiles } from '../../state/useProfiles';
 import { useToast } from '../../state/useToast';
 import type { ConnectResult } from '../../state/googleGrant';
-import { ResponsiveSheet } from '../components/ResponsiveSheet';
+import { ResponsiveSheet, SheetFooter } from '../components/ResponsiveSheet';
 import { ListSkeleton } from '../components/ListSkeleton';
 import { Breadcrumb } from '../components/Breadcrumb';
 import { PeopleBadges } from '../components/PersonBadge';
 import { v } from '../theme';
 import { CategoryPicker } from './CategoryPicker';
+import { looksLikeNumber } from '../documents/documentUi';
 import { pushRecentCategory } from './prefs';
 import { useFixAlert, useHasCalendarToken, useNow } from './hooks';
 import {
-  alertPreviewLine, alertRowState, dueSoonWarning, joinNames, listLabel, normaliseForm, taskPatch, type TaskForm,
+  alertPreviewLine, alertRowState, assigneeAlertTimes, dueSoonWarning, joinNames, listLabel, noTimeNote, normaliseForm, taskPatch, type TaskForm,
 } from './todoModel';
 
 export interface TaskEditorProps {
@@ -60,6 +61,7 @@ function keyFor(req: TaskEditorRequest): number {
 
 export function TaskEditor({ opened, request, onClose }: TaskEditorProps) {
   const { byId, loading } = useTasks();
+  const [guard, setGuard] = useState({ dirty: false, picking: false });
   const { myRole } = useProfiles();
   // Keep the last request while the sheet animates closed, so the content doesn't flash empty.
   const last = useRef<TaskEditorRequest | null>(null);
@@ -83,12 +85,20 @@ export function TaskEditor({ opened, request, onClose }: TaskEditorProps) {
     } else if (task && readOnly) {
       body = <ReadOnlyTask key={task.id} task={task} onClose={onClose} />;
     } else {
-      body = <EditorForm key={keyFor(shown)} me={myRole} task={task} defaults={shown.defaults} onClose={onClose} />;
+      body = <EditorForm key={keyFor(shown)} me={myRole} task={task} defaults={shown.defaults} onClose={onClose} onGuardChange={setGuard} />;
     }
   }
 
   return (
-    <ResponsiveSheet opened={opened} onClose={onClose} title={title} size="lg">
+    <ResponsiveSheet
+      opened={opened}
+      onClose={() => { setGuard({ dirty: false, picking: false }); onClose(); }}
+      title={title}
+      size="lg"
+      dirty={opened && guard.dirty}
+      discardTitle={task ? 'Discard your changes to this to-do?' : 'Discard this to-do?'}
+      closeOnEscape={!guard.picking}
+    >
       {body}
     </ResponsiveSheet>
   );
@@ -178,9 +188,11 @@ interface EditorFormProps {
   task: Task | undefined;
   defaults: Partial<TaskEditorDefaults> | undefined;
   onClose: () => void;
+  /** Unsaved input / an open category list, so the sheet can guard closing. */
+  onGuardChange?: (g: { dirty: boolean; picking: boolean }) => void;
 }
 
-function EditorForm({ me, task, defaults, onClose }: EditorFormProps) {
+function EditorForm({ me, task, defaults, onClose: closeSheet, onGuardChange }: EditorFormProps) {
   const { create, update, remove, setDone } = useTasks();
   const { byRole, nameOf, me: myProfile } = useProfiles();
   const toast = useToast();
@@ -190,6 +202,12 @@ function EditorForm({ me, task, defaults, onClose }: EditorFormProps) {
   const fixAlert = useFixAlert();
 
   const [form, setForm] = useState<TaskForm>(() => initialForm(me, task, defaults));
+  const [initial] = useState(form);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const dirty = JSON.stringify(form) !== JSON.stringify(initial);
+  useEffect(() => { onGuardChange?.({ dirty, picking: pickerOpen }); }, [dirty, pickerOpen, onGuardChange]);
+  // Saving / Cancel / Delete close on purpose: never ask "Discard?" then.
+  const onClose = () => { onGuardChange?.({ dirty: false, picking: false }); closeSheet(); };
   const [titleError, setTitleError] = useState<string | null>(null);
   const [timeError, setTimeError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
@@ -278,7 +296,13 @@ function EditorForm({ me, task, defaults, onClose }: EditorFormProps) {
   };
 
   const pickActive = form.dueDate != null && form.dueDate !== today && form.dueDate !== tomorrow;
-  const soon = dueSoonWarning(form.dueDate, showTime ? form.dueTime : null, zone, now, defaultAlertTime);
+  // Without a time each assignee's reminder uses THEIR default time and zone (alerts.alertTiming).
+  const alertTimes = assigneeAlertTimes(assignees, byRole, zone);
+  const hasTime = showTime && form.dueTime != null;
+  const soon = hasTime
+    ? dueSoonWarning(form.dueDate, form.dueTime, zone, now, defaultAlertTime)
+    : alertTimes.map((t) => dueSoonWarning(form.dueDate, null, t.zone, now, t.time)).find((w) => w != null) ?? null;
+  const titleHasNumber = looksLikeNumber(form.title);
   const notSetUp = form.dueDate ? assignees.filter((r) => byRole[r]?.deadlinesCalendarId == null) : [];
   const existingAlert = task ? alertRowState(task, byRole, hasToken) : null;
   const removedNames = joinNames(removedReminders.map(nameOf));
@@ -300,6 +324,9 @@ function EditorForm({ me, task, defaults, onClose }: EditorFormProps) {
           }
         }}
         error={titleError}
+        // Titles go into Google Calendar pop-ups and reminder emails.
+        description={titleHasNumber ? 'This looks like it contains a document number. Titles appear in calendar reminders and emails, so leave numbers out.' : undefined}
+        styles={titleHasNumber ? { description: { color: v('warning') } } : undefined}
         maxLength={200}
         required
         data-autofocus={task ? undefined : true}
@@ -341,7 +368,7 @@ function EditorForm({ me, task, defaults, onClose }: EditorFormProps) {
         </Alert>
       ) : null}
 
-      <CategoryPicker value={form.categoryId} onChange={(categoryId) => set({ categoryId })} />
+      <CategoryPicker value={form.categoryId} onChange={(categoryId) => set({ categoryId })} onOpenChange={setPickerOpen} />
 
       <Stack gap={6}>
         <Text size="sm" fw={500} id="task-editor-due">Due</Text>
@@ -381,11 +408,14 @@ function EditorForm({ me, task, defaults, onClose }: EditorFormProps) {
         {form.dueDate ? (
           showTime ? (
             <Group gap="xs" align="flex-end" wrap="nowrap">
-              <TimeInput
+              <TimePicker
                 label="Time"
+                // 24-hour, like every list and grid in the app (a native time input shows AM/PM).
+                format="24h"
+                hoursInputLabel="Hours"
+                minutesInputLabel="Minutes"
                 value={form.dueTime ?? ''}
-                onChange={(e) => {
-                  const val = e.currentTarget.value;
+                onChange={(val) => {
                   set({ dueTime: val ? val.slice(0, 5) : null });
                   if (timeError) setTimeError(null);
                 }}
@@ -433,7 +463,7 @@ function EditorForm({ me, task, defaults, onClose }: EditorFormProps) {
             <Stack gap={0}>
               <Text size="sm">{alertPreviewLine(assignees, nameOf)}</Text>
               {!form.dueTime || !showTime ? (
-                <Text size="xs" c="dimmed">No time set, so the reminder comes at {defaultAlertTime} on the day.</Text>
+                <Text size="xs" c="dimmed">{noTimeNote(alertTimes, me, zone, nameOf)}</Text>
               ) : null}
             </Stack>
           </Group>
@@ -467,44 +497,41 @@ function EditorForm({ me, task, defaults, onClose }: EditorFormProps) {
         </Alert>
       ) : null}
 
-      <Group justify="space-between" gap="sm" wrap="wrap">
-        <Group gap="xs">
-          {task ? (
-            <>
-              <Button
-                variant="subtle"
-                color="red"
-                mih={44}
-                onClick={() => {
-                  void remove(task);
-                  onClose();
-                }}
-              >
-                Delete
-              </Button>
-              <Button
-                variant="subtle"
-                mih={44}
-                onClick={() => {
-                  void setDone(task, task.status !== 'done');
-                  onClose();
-                }}
-              >
-                {task.status === 'done' ? 'Reopen' : 'Mark done'}
-              </Button>
-            </>
-          ) : null}
-        </Group>
-        <Group gap="xs">
-          <Button variant="default" onClick={onClose} mih={44}>Cancel</Button>
-          <Button onClick={() => save(false)} mih={44} disabled={confirming}>
-            {task ? 'Save changes' : 'Add to-do'}
-          </Button>
-        </Group>
-      </Group>
       {form.list === me ? (
         <Text size="xs" c="dimmed">Only you can change to-dos on your list; {nameOf(partner)} can see and tick them.</Text>
       ) : null}
+      {task ? (
+        // Quiet secondary actions, away from Save (Delete has the Undo toast).
+        <Group gap="xs" justify="flex-start">
+          <Button
+            variant="subtle"
+            mih={44}
+            onClick={() => {
+              void setDone(task, task.status !== 'done');
+              onClose();
+            }}
+          >
+            {task.status === 'done' ? 'Reopen' : 'Mark done'}
+          </Button>
+          <Button
+            variant="subtle"
+            color="red"
+            mih={44}
+            onClick={() => {
+              void remove(task);
+              onClose();
+            }}
+          >
+            Delete to-do
+          </Button>
+        </Group>
+      ) : null}
+      <SheetFooter>
+        <Button variant="default" onClick={onClose} mih={44}>Cancel</Button>
+        <Button onClick={() => save(false)} mih={44} disabled={confirming}>
+          {task ? 'Save changes' : 'Add to-do'}
+        </Button>
+      </SheetFooter>
     </Stack>
   );
 }

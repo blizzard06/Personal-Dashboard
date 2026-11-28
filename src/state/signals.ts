@@ -2,7 +2,8 @@
  * Tiny external stores for cross-cutting status signals (shared; used by useStatus).
  * - Google problem: set when any Google call fails with auth/scope, or the wrong account was picked.
  *   Cleared when a calendar token becomes available again (BackendProvider wires this).
- * - Health red count: written by the Setup & Health page after it runs its live checks.
+ * - Health red count: written by the Setup & Health page after it runs its live checks, plus the
+ *   app-wide Drive sharing scan (DriveHealthProvider).
  */
 import { useSyncExternalStore } from 'react';
 import type { GoogleScopeSet } from '../services/backend';
@@ -32,6 +33,13 @@ function createSignal<T>(initial: T) {
 
 const googleProblem = createSignal<GoogleProblem | null>(null);
 const healthRed = createSignal<number>(0);
+const driveRed = createSignal<boolean>(false);
+const healthTotal = () => healthRed.get() + (driveRed.get() ? 1 : 0);
+const subscribeHealth = (l: () => void) => {
+  const a = healthRed.subscribe(l);
+  const b = driveRed.subscribe(l);
+  return () => { a(); b(); };
+};
 
 export const googleSignals = {
   get: googleProblem.get,
@@ -48,10 +56,13 @@ export const googleSignals = {
 };
 
 export const healthSignals = {
-  get: healthRed.get,
-  subscribe: healthRed.subscribe,
-  /** Setup & Health page: number of red rows after the latest live check. */
+  /** Total red health items: the page's rows (without the Drive row) + the app-wide Drive scan. */
+  get: healthTotal,
+  subscribe: subscribeHealth,
+  /** Setup & Health page: number of red rows after the latest live check, NOT counting the Drive sharing row. */
   setRedCount: (n: number) => healthRed.set(Math.max(0, Math.floor(n))),
+  /** DriveHealthProvider: the Drive sharing scan (runs app-wide, not just on Setup & Health). */
+  setDriveRed: (red: boolean) => driveRed.set(red),
 };
 
 export function useGoogleProblem(): GoogleProblem | null {
