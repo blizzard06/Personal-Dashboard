@@ -52,6 +52,13 @@ export class StubTokens implements TokenBroker {
   grantedScopes() {
     return [];
   }
+  /** Scopes per token, for whoAmI(token). */
+  scopes: Record<string, string[]> = {};
+  confirm() {}
+  async reject() {}
+  scopesOf(token: string) {
+    return this.scopes[token] ?? [];
+  }
   onChange() {
     return () => {};
   }

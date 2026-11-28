@@ -112,7 +112,9 @@ describe('validateVaultLink', () => {
     const r = validateVaultLink('https://drive.google.com/file/d/abc/view?usp=sharing', { isIdentity: false });
     expect(r).toMatchObject({ ok: true, severity: 'warn' });
     expect(r.reason).toMatch(/Anyone with the link/);
-    expect(validateVaultLink('https://docs.google.com/document/d/abc/edit?usp=sharing', { isIdentity: true }).reason).toMatch(/vault is safer/);
+    // ADDENDUM 2: never push the user toward a vault.
+    expect(validateVaultLink('https://docs.google.com/document/d/abc/edit?usp=sharing', { isIdentity: true }).reason).not.toMatch(/vault/i);
+    expect(validateVaultLink('', { isIdentity: true }).reason).not.toMatch(/vault/i);
     expect(validateVaultLink('https://drive.google.com/file/d/abc/view', { isIdentity: false }).severity).toBe('ok');
   });
 
@@ -250,5 +252,14 @@ describe('Drive naming', () => {
   it('appProperties carry no sensitive data; own folder name', () => {
     expect(driveAppProperties({ id: 'd1', docType: 'passport', holder: 'both' })).toEqual({ hdDocId: 'd1', hdType: 'passport', hdHolder: 'both' });
     expect(ownFolderName('Asha')).toBe('Documents · Asha');
+  });
+});
+
+describe('household defaults (ADDENDUM 2)', () => {
+  it('live households start in Drive mode with no vault', async () => {
+    const { DEFAULT_HOUSEHOLD } = await import('../defaults');
+    expect(DEFAULT_HOUSEHOLD.idStorageMode).toBe('drive');
+    expect(DEFAULT_HOUSEHOLD.vaultName).toBeNull();
+    expect(DEFAULT_HOUSEHOLD.vaultUrl).toBeNull();
   });
 });

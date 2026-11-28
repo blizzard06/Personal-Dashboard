@@ -56,6 +56,10 @@ describe('tokenBroker', () => {
     expect(gis.configs[0]!.scope).toBe(`openid email ${CAL_SCOPES}`);
     expect(gis.requests[0]!.override).toMatchObject({ login_hint: 'asha@example.com', prompt: '' });
     await expect(p).resolves.toBe('tok-1');
+    // Held unverified until the account check confirms it.
+    expect(b.hasToken('calendar')).toBe(false);
+    await expect(b.getToken('calendar', { interactive: false })).rejects.toMatchObject({ kind: 'auth' });
+    b.confirm('tok-1');
     expect(b.hasToken('calendar')).toBe(true);
     expect(b.hasToken('drive')).toBe(false);
     expect(b.grantedScopes()).toEqual(expect.arrayContaining(SCOPES.calendar as string[]));
@@ -72,6 +76,7 @@ describe('tokenBroker', () => {
     const b = broker();
     gis.answer = (cfg) => cfg.callback({ access_token: 'tok-both', expires_in: 3600, scope: `${CAL_SCOPES} ${DRIVE_SCOPES} openid email` });
     await b.getToken('drive', { interactive: true });
+    b.confirm('tok-both');
     expect(b.hasToken('calendar')).toBe(true);
     expect(b.hasToken('drive')).toBe(true);
   });
@@ -80,6 +85,8 @@ describe('tokenBroker', () => {
     const b = broker();
     gis.answer = (cfg) => cfg.callback({ access_token: 'tok-partial', expires_in: 3600, scope: `openid email ${SCOPES.calendar[0]}` });
     await expect(b.getToken('calendar', { interactive: true })).resolves.toBe('tok-partial');
+    expect(b.scopesOf('tok-partial')).toContain(SCOPES.calendar[0]);
+    b.confirm('tok-partial');
     expect(b.hasToken('calendar')).toBe(false);
     expect(b.grantedScopes()).toContain(SCOPES.calendar[0]);
   });
@@ -110,6 +117,8 @@ describe('tokenBroker', () => {
     const p = b.getToken('calendar', { interactive: true });
     await vi.advanceTimersByTimeAsync(0);
     await p;
+    expect(changes).toHaveBeenCalledTimes(0);
+    b.confirm('tok');
     expect(changes).toHaveBeenCalledTimes(1);
     clock += 3600_000 - EXPIRY_MARGIN_MS;
     await vi.advanceTimersByTimeAsync(3600_000 - EXPIRY_MARGIN_MS);
@@ -121,6 +130,7 @@ describe('tokenBroker', () => {
     const b = broker();
     gis.answer = (cfg) => cfg.callback({ access_token: 'tok', expires_in: 3600, scope: CAL_SCOPES });
     await b.getToken('calendar', { interactive: true });
+    b.confirm('tok');
     b.invalidate('tok');
     expect(b.hasToken('calendar')).toBe(false);
   });
@@ -151,6 +161,37 @@ describe('tokenBroker', () => {
     await expect(b.getToken('calendar', { interactive: true })).resolves.toBe('late');
     expect(loadGis).toHaveBeenCalled();
     expect(g.configs[0]).not.toHaveProperty('login_hint');
+  });
+
+  it('an unverified grant never fires onChange and reject(revoke) forgets and revokes it', async () => {
+    const b = broker();
+    const changes = vi.fn();
+    b.onChange(changes);
+    gis.answer = (cfg) => cfg.callback({ access_token: 'tok-wrong', expires_in: 3600, scope: CAL_SCOPES });
+    await b.getToken('calendar', { interactive: true });
+    expect(changes).not.toHaveBeenCalled();
+    expect(b.grantedScopes()).toEqual([]);
+    await b.reject('tok-wrong', { revoke: true });
+    expect(gis.revoked).toEqual(['tok-wrong']);
+    expect(b.scopesOf('tok-wrong')).toEqual([]);
+    b.confirm('tok-wrong'); // too late: it is gone
+    expect(b.hasToken('calendar')).toBe(false);
+    expect(changes).not.toHaveBeenCalled();
+    void b.getToken('calendar', { interactive: true });
+    expect(gis.requests.at(-1)?.override).toMatchObject({ prompt: 'select_account' });
+  });
+
+  it('a confirmed Drive token does not replace a still-valid calendar token', async () => {
+    const b = broker();
+    gis.answer = (cfg) => cfg.callback({ access_token: 'tok-cal', expires_in: 3600, scope: CAL_SCOPES });
+    await b.getToken('calendar', { interactive: true });
+    b.confirm('tok-cal');
+    gis.answer = (cfg) => cfg.callback({ access_token: 'tok-drive', expires_in: 3600, scope: DRIVE_SCOPES });
+    await b.getToken('drive', { interactive: true });
+    expect(b.hasToken('drive')).toBe(false);
+    b.confirm('tok-drive');
+    await expect(b.getToken('calendar', { interactive: false })).resolves.toBe('tok-cal');
+    await expect(b.getToken('drive', { interactive: false })).resolves.toBe('tok-drive');
   });
 
   it('never stores tokens outside memory', async () => {

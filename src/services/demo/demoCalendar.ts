@@ -380,8 +380,8 @@ export function createDemoCalendarClient(deps: DemoCalendarDeps): CalendarClient
         .filter((e): e is CalEvent => e != null);
     },
 
-    async whoAmI() {
-      if (!deps.hasAnyToken()) throw noToken();
+    async whoAmI(token?: string) {
+      if (!deps.hasAnyToken() && !(token ?? '').startsWith('demo-token-')) throw noToken();
       await deps.delay();
       const email = deps.viewerEmail();
       return { email, sub: `demo-sub-${email.split('@')[0] ?? 'user'}` };

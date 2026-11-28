@@ -1,7 +1,8 @@
 /**
  * Document rules: renewal task computation, expiry badge, vault/public-link validation, safe file
  * naming. OWNER: domain-builder. Pure, no I/O.
- * - Identity docs (passport, nationalId, drivingLicence) default to vault mode; never store numbers.
+ * - Identity docs (passport, nationalId, drivingLicence) live in Drive by default (household
+ *   idStorageMode 'drive'; vault mode is still supported but never pushed); never store numbers.
  * - Expiry → exactly ONE renewal task for the holder ('both' → Ours, assignees both), due =
  *   expiry − lead days, dueTime '09:00', category Admin › Documents, list = holder's own list.
  */
@@ -94,7 +95,7 @@ const PUBLIC_LINK_WHY = 'Anyone who gets hold of a public link can open the file
 export function validateVaultLink(url: string, opts?: { isIdentity?: boolean }): LinkCheck {
   const isIdentity = opts?.isIdentity ?? false;
   const raw = url.trim();
-  if (!raw) return linkError('Paste the link to the item in your vault.');
+  if (!raw) return linkError('Paste the link to the document.');
   let u: URL;
   try {
     u = new URL(raw);
@@ -122,12 +123,11 @@ export function validateVaultLink(url: string, opts?: { isIdentity?: boolean }):
   }
   if (u.protocol === 'http:') {
     return isIdentity
-      ? linkError('This link is not secure (http). Use the https:// address of the item in your vault.')
+      ? linkError('This link is not secure (http). Use the https:// address of the document.')
       : linkWarn('This link is not secure (http). Use the https:// address if there is one.');
   }
   if ((hostIs(host, 'drive.google.com') || hostIs(host, 'docs.google.com')) && u.searchParams.get('usp') === 'sharing') {
-    const extra = isIdentity ? ' For ID documents, a vault is safer than Drive.' : '';
-    return linkWarn(`This looks like a Drive sharing link. Check in Drive that the file isn't shared with “Anyone with the link”.${extra}`);
+    return linkWarn("This looks like a Drive sharing link. Check in Drive that the file isn't shared with “Anyone with the link”.");
   }
   return linkOk;
 }

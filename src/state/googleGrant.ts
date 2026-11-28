@@ -2,8 +2,9 @@
  * The one place that asks Google for a token interactively (shared).
  * requestGrant() calls tokens.getToken(set, {interactive:true}) SYNCHRONOUSLY as its first
  * statement, so it must itself be called synchronously inside a tap handler (no await before it).
- * After the grant: checks scopes, calls whoAmI() and compares with the session email (and the
- * bound googleSub); binds googleSub (+ primaryCalendarId) on first connect.
+ * After the grant: calls whoAmI(token) on the JUST-GRANTED token (still unverified in the broker,
+ * so nothing can use it yet) and compares with the session email (and the bound googleSub); only
+ * then confirm()s it, checks that token's own scopes, and binds googleSub on first connect.
  */
 import type { Backend, GoogleScopeSet } from '../services/backend';
 import type { UserProfile } from '../domain/types';
@@ -25,21 +26,20 @@ export function requestGrant(backend: Backend, ctx: GrantContext, set: GoogleSco
   // MUST be the first statement: GIS needs the popup opened inside the user gesture.
   const tokenPromise = backend.tokens.getToken(set, { interactive: true });
   return (async (): Promise<ConnectResult> => {
+    let token: string;
     try {
-      await tokenPromise;
+      token = await tokenPromise;
     } catch (e) {
       const message = userMessageFor(e);
       return { ok: false, error: classifyGoogleError(e) === 'popupClosed' ? { kind: 'popup-closed', message } : { kind: 'failed', message } };
     }
-    const missing = missingScopes(set, backend.tokens.grantedScopes());
-    if (missing.length > 0) {
-      googleSignals.setProblem({ kind: 'scope', set, missing });
-      return { ok: false, error: { kind: 'scope-missing', missing, message: 'Some permissions were not granted. Tap Reconnect Google and tick every box.' } };
-    }
+    // The token is still UNVERIFIED in the broker (nothing else can use it). Check THIS token's
+    // account, not whichever older token another scope set holds.
     let who: { email: string; sub: string | null };
     try {
-      who = await backend.calendar.whoAmI();
+      who = await backend.calendar.whoAmI(token);
     } catch (e) {
+      try { await backend.tokens.reject(token); } catch { /* ignore */ }
       googleSignals.report(e, set);
       return { ok: false, error: { kind: 'failed', message: userMessageFor(e) } };
     }
@@ -47,6 +47,7 @@ export function requestGrant(backend: Backend, ctx: GrantContext, set: GoogleSco
     const wrongEmail = expected != null && who.email.toLowerCase() !== expected;
     const wrongSub = ctx.myProfile?.googleSub != null && who.sub != null && ctx.myProfile.googleSub !== who.sub;
     if (wrongEmail || wrongSub) {
+      try { await backend.tokens.reject(token, { revoke: true }); } catch { /* ignore */ }
       try { await backend.tokens.disconnect(); } catch { /* ignore */ }
       const expectedEmail = ctx.sessionEmail ?? '';
       googleSignals.setProblem({ kind: 'wrong-account', expectedEmail, gotEmail: who.email });
@@ -54,6 +55,13 @@ export function requestGrant(backend: Backend, ctx: GrantContext, set: GoogleSco
         ok: false,
         error: { kind: 'wrong-account', expectedEmail, gotEmail: who.email, message: `Wrong Google account selected — pick ${expectedEmail}` },
       };
+    }
+    // Right account: only now does the token become visible (hasToken, onChange → reconciler etc.).
+    backend.tokens.confirm(token);
+    const missing = missingScopes(set, backend.tokens.scopesOf(token));
+    if (missing.length > 0) {
+      googleSignals.setProblem({ kind: 'scope', set, missing });
+      return { ok: false, error: { kind: 'scope-missing', missing, message: 'Some permissions were not granted. Tap Reconnect Google and tick every box.' } };
     }
     if (ctx.myProfile && ctx.myProfile.googleSub == null && who.sub) {
       try {

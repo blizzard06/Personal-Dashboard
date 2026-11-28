@@ -47,6 +47,15 @@ export interface TokenBroker {
   grantedScopes(): string[];
   onChange(cb: () => void): Unsub;
   disconnect(): Promise<void>;
+  /**
+   * An interactive grant comes back UNVERIFIED: getToken(interactive) resolves with the token, but
+   * hasToken / non-interactive getToken / grantedScopes / onChange ignore it until confirm(token)
+   * (called by requestGrant after the account check). reject(token) forgets it (and revokes it
+   * when asked). scopesOf(token) = the scopes Google granted on that token (verified or not).
+   */
+  confirm(token: string): void;
+  reject(token: string, opts?: { revoke?: boolean }): Promise<void>;
+  scopesOf(token: string): string[];
 }
 export interface CalendarListEntry { id: string; summary: string; accessRole: string; primary: boolean; selected: boolean; hidden: boolean; defaultReminders: { method: 'popup' | 'email'; minutes: number }[] }
 export interface GoogleEventBody { [k: string]: unknown }
@@ -59,7 +68,8 @@ export interface CalendarClient {
   deleteEvent(calendarId: string, eventId: string): Promise<void>;
   moveEvent(calendarId: string, eventId: string, destinationCalendarId: string): Promise<void>;
   listByPrivateProperty(calendarId: string, source: CalendarSource, key: string, value: string): Promise<CalEvent[]>;
-  whoAmI(): Promise<{ email: string; sub: string | null }>; // tokeninfo/userinfo; used to check account matches the session
+  /** userinfo for `token` (an exact, possibly unverified bearer) or, without it, the current token; used to check the account matches the session. */
+  whoAmI(token?: string): Promise<{ email: string; sub: string | null }>;
 }
 export interface DriveFileInfo { id: string; name: string; webViewLink: string; size: number | null }
 export interface DrivePermission { id: string; type: 'user' | 'group' | 'domain' | 'anyone'; role: string; emailAddress?: string }

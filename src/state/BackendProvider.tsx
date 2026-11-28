@@ -87,13 +87,22 @@ function useBackendInternal(): Backend {
 function SessionProvider({ children }: { children: ReactNode }) {
   const backend = useBackendInternal();
   const [state, setState] = useState<SessionState>(() => ({ session: backend.auth.current(), ready: false }));
-  useEffect(
-    () => backend.auth.onChange((s: Session | null) => {
+  useEffect(() => {
+    // Google tokens belong to the session they were checked against. When the Firebase session
+    // ends or changes by ANY route (sign-out in another tab, expiry, another person signing in),
+    // drop them so nothing runs under the new session with the old person's Google token.
+    // (Demo tokens are already kept per person.)
+    let lastUid = backend.auth.current()?.uid ?? null;
+    return backend.auth.onChange((s: Session | null) => {
+      const uid = s?.uid ?? null;
+      if (backend.mode === 'live' && lastUid != null && uid !== lastUid) {
+        backend.tokens.disconnect().catch(() => { /* memory is cleared even if revoke fails */ });
+      }
+      lastUid = uid;
       setState({ session: s, ready: true });
       if (!s) googleSignals.clear();
-    }),
-    [backend],
-  );
+    });
+  }, [backend]);
   // A fresh calendar token clears a stale auth/scope problem.
   useEffect(
     () => backend.tokens.onChange(() => {

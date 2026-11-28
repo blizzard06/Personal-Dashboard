@@ -107,6 +107,9 @@ export function createFakeBackend(seed: FakeSeed = {}): Backend & { emit: () => 
       return `fake-token-${set}`;
     },
     grantedScopes: () => [...granted],
+    confirm: () => {},
+    reject: async () => { granted.clear(); tokL.forEach((f) => f()); },
+    scopesOf: () => [...granted],
     onChange: (cb) => { tokL.add(cb); return () => { tokL.delete(cb); }; },
     disconnect: async () => { granted.clear(); tokL.forEach((f) => f()); },
   };

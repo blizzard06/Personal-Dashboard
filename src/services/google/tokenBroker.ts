@@ -8,8 +8,13 @@
  *   first use. Every request also asks for 'openid email' so whoAmI() can read the account.
  * - getToken(set, {interactive:false}) resolves only with a cached, unexpired token; otherwise it
  *   rejects with GoogleApiError(401, ..., kind 'auth').
- * - A granted token is stored for every scope set it fully covers (hasGrantedAllScopes); a token
- *   that lacks some scopes is still returned (googleGrant then reports the missing ones).
+ * - A freshly granted token is held UNVERIFIED: getToken(interactive) resolves with it, but
+ *   hasToken / non-interactive getToken / grantedScopes ignore it and onChange does not fire until
+ *   confirm(token) (googleGrant calls it after the account check passes). reject(token) drops it
+ *   (and revokes it on a wrong account). So nothing (reconciler, calendar fetch, Drive health)
+ *   can use a token before whoAmI() has proved it belongs to the signed-in person.
+ * - A confirmed token serves every scope set it fully covers; a token that lacks some scopes is
+ *   still returned (googleGrant then reports the missing ones).
  * - Expiry is tracked (60 s safety margin); onChange fires when a token is granted, expires,
  *   is rejected by Google (invalidate) or is disconnected.
  * - disconnect() revokes the token(s) (google.accounts.oauth2.revoke) and clears memory.
@@ -66,7 +71,7 @@ export function gisOauth2(): GisOauth2 | null {
   return w.google?.accounts?.oauth2 ?? null;
 }
 
-interface TokenRecord { accessToken: string; expiresAt: number; scopes: string[] }
+interface TokenRecord { accessToken: string; expiresAt: number; scopes: string[]; verified: boolean }
 
 export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { invalidate(token: string): void } {
   const now = opts.now ?? (() => Date.now());
@@ -92,12 +97,14 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
   };
 
   const isValid = (r: TokenRecord) => r.expiresAt - EXPIRY_MARGIN_MS > now();
+  const isUsable = (r: TokenRecord) => r.verified && isValid(r);
   const covers = (r: TokenRecord, set: GoogleScopeSet) => SCOPES[set].every((s) => r.scopes.includes(s));
 
+  /** Drops expired records; true when a VERIFIED one went (listeners care only about those). */
   function prune(): boolean {
-    const before = records.length;
+    const goneVerified = records.some((r) => r.verified && !isValid(r));
     records = records.filter(isValid);
-    return records.length !== before;
+    return goneVerified;
   }
 
   function scheduleExpiry() {
@@ -116,7 +123,7 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
   function validFor(set: GoogleScopeSet): TokenRecord | null {
     let best: TokenRecord | null = null;
     for (const r of records) {
-      if (!isValid(r) || !covers(r, set)) continue;
+      if (!isUsable(r) || !covers(r, set)) continue;
       if (!best || r.expiresAt > best.expiresAt) best = r;
     }
     return best;
@@ -137,19 +144,7 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
     return [...IDENTITY_SCOPES, ...SCOPES[set]].join(' ');
   }
 
-  function grantedAll(oauth2: GisOauth2, resp: GisTokenResponse, set: GoogleScopeSet, scopes: string[]): boolean {
-    const [first, ...rest] = SCOPES[set];
-    if (first && typeof oauth2.hasGrantedAllScopes === 'function') {
-      try {
-        return oauth2.hasGrantedAllScopes(resp, first, ...rest);
-      } catch {
-        /* fall back to the manual check */
-      }
-    }
-    return SCOPES[set].every((s) => scopes.includes(s));
-  }
-
-  function onResponse(oauth2: GisOauth2, set: GoogleScopeSet, resp: GisTokenResponse) {
+  function onResponse(set: GoogleScopeSet, resp: GisTokenResponse) {
     const p = pending.get(set);
     pending.delete(set);
     if (resp.error || !resp.access_token) {
@@ -161,19 +156,22 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
     }
     const scopes = (resp.scope ?? '').split(/\s+/).filter(Boolean);
     const expiresIn = Number(resp.expires_in ?? 3600);
-    const record: TokenRecord = {
-      accessToken: resp.access_token,
-      expiresAt: now() + (Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 3600) * 1000,
-      scopes,
-    };
-    // Keep other still-valid tokens only for the sets this one does not cover.
-    const coveredSets = ALL_SETS.filter((s) => grantedAll(oauth2, resp, s, scopes));
-    records = records.filter((r) => isValid(r) && !coveredSets.some((s) => covers(r, s)) && r.accessToken !== record.accessToken);
-    records.push(record);
-    forceSelectAccount = false;
+    const known = records.find((r) => r.accessToken === resp.access_token);
+    if (known) {
+      // Same token again (GIS reuses a live grant): keep its verified state, refresh its expiry.
+      known.expiresAt = now() + (Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 3600) * 1000;
+      known.scopes = scopes;
+    } else {
+      // Held unverified: invisible to hasToken/onChange until confirm().
+      records.push({
+        accessToken: resp.access_token,
+        expiresAt: now() + (Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 3600) * 1000,
+        scopes,
+        verified: false,
+      });
+    }
     scheduleExpiry();
-    emit();
-    p?.resolve(record.accessToken);
+    p?.resolve(resp.access_token);
   }
 
   function clientFor(oauth2: GisOauth2, set: GoogleScopeSet): GisTokenClient {
@@ -185,7 +183,7 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
       scope: scopeString(set),
       include_granted_scopes: true,
       ...(hint ? { login_hint: hint } : {}),
-      callback: (resp) => onResponse(oauth2, set, resp),
+      callback: (resp) => onResponse(set, resp),
       error_callback: (err) => {
         const p = pending.get(set);
         pending.delete(set);
@@ -241,6 +239,23 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
     return p;
   }
 
+  async function revokeAll(tokens: string[]): Promise<void> {
+    const oauth2 = gisOauth2();
+    if (!oauth2?.revoke) return;
+    await Promise.all(tokens.map((t) => new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 3000);
+      try {
+        oauth2.revoke?.(t, () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      } catch {
+        clearTimeout(timer);
+        resolve();
+      }
+    })));
+  }
+
   // Lazy preload (live mode only constructs this broker).
   queueMicrotask(() => {
     ensureLoaded().catch(() => {
@@ -255,8 +270,33 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
     getToken,
     grantedScopes() {
       const out = new Set<string>();
-      for (const r of records) if (isValid(r)) r.scopes.forEach((s) => out.add(s));
+      for (const r of records) if (isUsable(r)) r.scopes.forEach((s) => out.add(s));
       return [...out];
+    },
+    confirm(token) {
+      const rec = records.find((r) => r.accessToken === token);
+      if (!rec || rec.verified) return;
+      rec.verified = true;
+      forceSelectAccount = false;
+      // Keep older verified tokens only for the sets this one does not cover.
+      const coveredSets = ALL_SETS.filter((s) => covers(rec, s));
+      records = records.filter((r) => r === rec || (isValid(r) && !coveredSets.some((s) => covers(r, s))));
+      scheduleExpiry();
+      emit();
+    },
+    async reject(token, o) {
+      const rec = records.find((r) => r.accessToken === token);
+      records = records.filter((r) => r.accessToken !== token);
+      scheduleExpiry();
+      if (o?.revoke) {
+        forceSelectAccount = true;
+        clients.clear();
+        await revokeAll([token]);
+      }
+      if (rec?.verified) emit();
+    },
+    scopesOf(token) {
+      return [...(records.find((r) => r.accessToken === token)?.scopes ?? [])];
     },
     onChange(cb): Unsub {
       listeners.add(cb);
@@ -265,11 +305,12 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
       };
     },
     invalidate(token) {
+      const wasVerified = records.some((r) => r.accessToken === token && r.verified);
       const before = records.length;
       records = records.filter((r) => r.accessToken !== token);
       if (records.length !== before) {
         scheduleExpiry();
-        emit();
+        if (wasVerified) emit();
       }
     },
     async disconnect() {
@@ -278,21 +319,7 @@ export function createTokenBroker(opts: TokenBrokerOptions): TokenBroker & { inv
       clients.clear();
       forceSelectAccount = true;
       scheduleExpiry();
-      const oauth2 = gisOauth2();
-      if (oauth2?.revoke) {
-        await Promise.all(tokens.map((t) => new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 3000);
-          try {
-            oauth2.revoke?.(t, () => {
-              clearTimeout(timer);
-              resolve();
-            });
-          } catch {
-            clearTimeout(timer);
-            resolve();
-          }
-        })));
-      }
+      await revokeAll(tokens);
       emit();
     },
   };

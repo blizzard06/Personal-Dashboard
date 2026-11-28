@@ -298,6 +298,11 @@ export class FakeTokens implements TokenBroker {
   grantedScopes() {
     return [];
   }
+  confirm() {}
+  async reject() {}
+  scopesOf() {
+    return [];
+  }
   onChange(cb: () => void) {
     this.listeners.add(cb);
     return () => {

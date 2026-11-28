@@ -5,6 +5,7 @@
  *   (5xx and network only for idempotent calls), honouring Retry-After. Max 3 attempts.
  * - 401 → the token is dropped from the broker (when it supports it) and GoogleApiError 'auth'.
  * - Offline (navigator.onLine === false) → GoogleApiError 'network' without trying.
+ * - Every fetch uses cache: 'no-store' (events / file metadata are never persisted).
  */
 import type { GoogleScopeSet, TokenBroker } from '../backend';
 import {
@@ -75,6 +76,8 @@ export interface RequestOptions {
   context?: GoogleErrorContext;
   /** Drop the token from the broker on 401 (default true). */
   invalidateOnAuth?: boolean;
+  /** Use exactly this bearer (e.g. a just-granted, not yet verified token) instead of asking the broker. */
+  token?: string;
   signal?: AbortSignal;
   maxAttempts?: number;
 }
@@ -89,7 +92,7 @@ export async function googleRequest(deps: HttpDeps, url: string, opts: RequestOp
   for (let attempt = 1; ; attempt++) {
     if (opts.signal?.aborted) throw abortError();
     if (isOffline()) throw offlineError(ctx);
-    const token = await deps.tokens.getToken(opts.set, { interactive: false });
+    const token = opts.token ?? await deps.tokens.getToken(opts.set, { interactive: false });
     const headers: Record<string, string> = { Authorization: `Bearer ${token}`, ...(opts.headers ?? {}) };
     let body: string | undefined;
     if (opts.body !== undefined) {
@@ -98,7 +101,8 @@ export async function googleRequest(deps: HttpDeps, url: string, opts: RequestOp
     }
     let res: Response;
     try {
-      res = await deps.fetchImpl(fullUrl, { method, headers, body, signal: opts.signal });
+      // no-store: Calendar/Drive JSON must never land in the browser's disk cache.
+      res = await deps.fetchImpl(fullUrl, { method, headers, body, signal: opts.signal, cache: 'no-store' });
     } catch (e) {
       if (isAbortError(e)) throw e;
       const err = isOffline() ? offlineError(ctx) : networkError(ctx);

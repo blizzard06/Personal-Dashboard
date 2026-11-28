@@ -16,6 +16,7 @@ import type { CalEvent, CalendarSource, Role } from '../../domain/types';
 import { normaliseGoogleEvent } from '../../domain/calendarMerge';
 import { GoogleApiError, asSharingRevoked, classifyGoogleError } from './errors';
 import { defaultSleep, googleJson, googleRequest, type HttpDeps } from './http';
+import { SCOPES } from './scopes';
 
 export interface XhrLike {
   open(method: string, url: string): void;
@@ -243,11 +244,16 @@ export function createCalendarClient(opts: GoogleClientOptions): CalendarClient 
         .filter((e): e is CalEvent => e != null && e.status !== 'cancelled');
     },
 
-    async whoAmI() {
-      const set = opts.tokens.hasToken('calendar') ? 'calendar' : opts.tokens.hasToken('drive') ? 'drive' : 'calendar';
+    async whoAmI(token?: string) {
+      // With an explicit token (a fresh, unverified grant) check exactly that bearer: never the
+      // older token of another scope set (that would let an unchecked Drive token through).
+      const set = token != null
+        ? (SCOPES.calendar.every((s) => opts.tokens.scopesOf(token).includes(s)) ? 'calendar' : 'drive')
+        : opts.tokens.hasToken('calendar') ? 'calendar' : opts.tokens.hasToken('drive') ? 'drive' : 'calendar';
+      const bearer = token != null ? { token } : {};
       let fallbackReason: unknown = null;
       try {
-        const u = await googleJson<{ email?: string; sub?: string }>(deps, USERINFO_URL, { set, invalidateOnAuth: false });
+        const u = await googleJson<{ email?: string; sub?: string }>(deps, USERINFO_URL, { set, invalidateOnAuth: false, ...bearer });
         if (typeof u.email === 'string' && u.email) return { email: u.email, sub: typeof u.sub === 'string' ? u.sub : null };
         fallbackReason = new GoogleApiError(403, 'Google did not share the account email.', 'missingEmail', 'scope');
       } catch (e) {
@@ -256,7 +262,7 @@ export function createCalendarClient(opts: GoogleClientOptions): CalendarClient 
         fallbackReason = e;
       }
       if (set === 'calendar') {
-        const primary = await googleJson<{ id?: string }>(deps, `${CALENDAR_API}/users/me/calendarList/primary`, { set: 'calendar' });
+        const primary = await googleJson<{ id?: string }>(deps, `${CALENDAR_API}/users/me/calendarList/primary`, { set: 'calendar', invalidateOnAuth: token == null, ...bearer });
         if (primary.id && primary.id.includes('@')) return { email: primary.id, sub: null };
       }
       throw fallbackReason instanceof Error ? fallbackReason : new GoogleApiError(403, 'Could not check which Google account is connected.', 'missingEmail', 'scope');

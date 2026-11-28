@@ -34,7 +34,7 @@ export const DOCUMENTS_CATEGORY = { parent: 'Admin', child: 'Documents' } as con
 export const DEFAULT_HOUSEHOLD: Household = {
   oursCalendarId: null,
   oursCalendarOwner: 'A',
-  idStorageMode: 'vault',
+  idStorageMode: 'drive', // ADDENDUM 2: no vault by default; ID scans live in Drive
   vaultName: null,
   vaultUrl: null,
   renewalLeadDays: { ...DEFAULT_RENEWAL_LEAD_DAYS },

@@ -184,6 +184,15 @@ export function createDemoBackend(opts?: DemoBackendOptions): Backend {
       });
     },
     grantedScopes: () => (state.signedIn ? [...granted[viewer()]] : []),
+    // Demo grants can't pick a wrong account, so they are visible at once; confirm is a no-op.
+    confirm() {},
+    async reject(token) {
+      const set = (['calendar', 'drive'] as const).find((s) => token === `demo-token-${s}`);
+      if (!set) return;
+      for (const s of SCOPES[set]) granted[viewer()].delete(s);
+      notifyTokens();
+    },
+    scopesOf: (token) => (state.signedIn && token.startsWith('demo-token-') ? [...granted[viewer()]] : []),
     onChange(cb): Unsub {
       tokenListeners.add(cb);
       return () => { tokenListeners.delete(cb); };
@@ -260,6 +269,9 @@ export function createDemoBackend(opts?: DemoBackendOptions): Backend {
         grantedScopes: () => [...SCOPES.calendar],
         onChange: () => () => {},
         disconnect: async () => {},
+        confirm: () => {},
+        reject: async () => {},
+        scopesOf: () => [...SCOPES.calendar],
       };
       const reconciler = createReconciler({
         store, calendar, tokens: settleTokens, appUrl, now,
