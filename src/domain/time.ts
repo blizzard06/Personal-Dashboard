@@ -112,12 +112,12 @@ export function minutesUntil(date: ISODate, time: HHmm | null, zone: string, now
 
 /** "just now", "5 min ago", "2 h ago", "yesterday", "3 days ago", or a date for older. */
 export function formatRelative(instant: ISOTimestamp, now: Date): string {
-  const mins = Math.round((now.getTime() - new Date(instant).getTime()) / 60000);
+  const mins = Math.floor((now.getTime() - new Date(instant).getTime()) / 60000);
   if (mins < 1) return 'just now';
   if (mins < 60) return `${mins} min ago`;
-  const hours = Math.round(mins / 60);
+  const hours = Math.floor(mins / 60);
   if (hours < 24) return `${hours} h ago`;
-  const days = Math.round(hours / 24);
+  const days = Math.floor(hours / 24);
   if (days === 1) return 'yesterday';
   if (days < 7) return `${days} days ago`;
   return dayjs(instant).format('D MMM YYYY');
@@ -142,4 +142,35 @@ export function formatDayHeading(date: ISODate, today: ISODate): string {
   if (diff === 0) return `Today · ${pretty}`;
   if (diff === 1) return `Tomorrow · ${pretty}`;
   return pretty;
+}
+
+const zoneCache = new Map<string, boolean>();
+
+/** True when `zone` is an IANA zone this runtime knows. */
+export function isValidTimeZone(zone: string): boolean {
+  if (!zone) return false;
+  const cached = zoneCache.get(zone);
+  if (cached !== undefined) return cached;
+  let ok: boolean;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+    ok = true;
+  } catch {
+    ok = false;
+  }
+  zoneCache.set(zone, ok);
+  return ok;
+}
+
+/** `zone` when valid, else `fallback` (default 'UTC'). Use before any dayjs.tz call on stored data. */
+export function safeTimeZone(zone: string | null | undefined, fallback = 'UTC'): string {
+  return zone && isValidTimeZone(zone) ? zone : fallback;
+}
+
+/**
+ * Epoch ms of a wall-clock due moment in `zone` (date-only → 00:00 local). Invalid zones fall back
+ * to UTC so sorting never throws.
+ */
+export function dueInstantMs(date: ISODate, time: HHmm | null, zone: string): number {
+  return dayjs.tz(`${date}T${time ?? '00:00'}:00`, safeTimeZone(zone)).valueOf();
 }

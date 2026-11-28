@@ -1,0 +1,6 @@
+/* Calendar UI (ui-calendar-builder). Plain CSS, tokens only. */
+.duo-cal-row { transition: background-color 120ms ease; }
+.duo-cal-row:hover { background: var(--duo-surface-muted); }
+.duo-cal-day + .duo-cal-day { border-top: 1px solid var(--duo-border); }
+.duo-cal-grid .mantine-ScheduleEvent-event,
+.duo-cal-grid [data-event] { font-size: 12px; }

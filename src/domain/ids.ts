@@ -41,3 +41,39 @@ export function alertEventId(taskId: string, role: Role, version: number): strin
 export function isValidGoogleEventId(id: string): boolean {
   return /^[a-v0-9]{5,1024}$/.test(id);
 }
+
+/** Inverse of base32hexEncode (lower- or upper-case input). Returns null for invalid input. */
+export function base32hexDecode(encoded: string): string | null {
+  const s = encoded.toLowerCase();
+  const bytes: number[] = [];
+  let buffer = 0;
+  let bits = 0;
+  for (const ch of s) {
+    const v = ALPHABET.indexOf(ch);
+    if (v < 0) return null;
+    buffer = (buffer << 5) | v;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((buffer >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+    buffer &= (1 << bits) - 1;
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes));
+  } catch {
+    return null;
+  }
+}
+
+/** Parses an alert event id back into its parts, or null when it is not one of ours. */
+export function parseAlertEventId(id: string): { taskId: string; role: Role; version: number } | null {
+  if (!isValidGoogleEventId(id)) return null;
+  const decoded = base32hexDecode(id);
+  if (decoded == null) return null;
+  const m = /^(.+):([AB]):v(\d+)$/.exec(decoded);
+  if (!m || !m[1] || !m[2] || !m[3]) return null;
+  const version = Number(m[3]);
+  if (!Number.isSafeInteger(version) || version < 1) return null;
+  return { taskId: m[1], role: m[2] as Role, version };
+}

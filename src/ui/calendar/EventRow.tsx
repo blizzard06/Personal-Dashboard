@@ -1,0 +1,76 @@
+/**
+ * One merged event as a tappable row: time, title (plain text), owner badges (initials always
+ * with colour), location. Declined → struck through and muted. Private → "Private (details hidden)".
+ */
+import { Box, Group, Stack, Text, UnstyledButton } from '@mantine/core';
+import { IconLock } from '@tabler/icons-react';
+import type { MergedEvent } from '../../domain/types';
+import { PersonBadge, PeopleBadges } from '../components/PersonBadge';
+import { useProfiles } from '../../state/useProfiles';
+import { personColorVar, v } from '../theme';
+import './calendar.css';
+import { eventTimeLabel, eventTitle, isDeclined, ownerBadges } from './calendarUi';
+
+export interface EventRowProps {
+  merged: MergedEvent;
+  timeZone: string;
+  onOpen: (m: MergedEvent) => void;
+}
+
+export function EventRow({ merged, timeZone, onOpen }: EventRowProps) {
+  const { nameOf } = useProfiles();
+  const e = merged.event;
+  const declined = isDeclined(merged);
+  const badges = ownerBadges(merged);
+  const time = eventTimeLabel(e, timeZone);
+  const title = eventTitle(e);
+  const stripe = badges.ours ? personColorVar('ours') : merged.people.length === 1 && merged.people[0] ? personColorVar(merged.people[0]) : v('shared');
+  const who = [badges.ours ? 'Ours' : null, ...merged.people.map(nameOf)].filter(Boolean).join(', ');
+  const label = `${title}, ${time}${who ? `, ${who}` : ''}${declined ? ', declined' : ''}${merged.inOurs && !badges.ours ? ', shown in Ours' : ''}`;
+
+  return (
+    <UnstyledButton
+      onClick={() => onOpen(merged)}
+      aria-label={label}
+      mih={44}
+      w="100%"
+      py={6}
+      px="sm"
+      style={{ borderRadius: 8, display: 'block' }}
+      className="duo-cal-row"
+    >
+      <Group gap="sm" wrap="nowrap" align="flex-start">
+        <Box aria-hidden="true" style={{ width: 3, alignSelf: 'stretch', borderRadius: 2, background: stripe, flex: 'none' }} />
+        <Text size="sm" c="dimmed" w={88} style={{ flex: 'none', fontVariantNumeric: 'tabular-nums' }}>{time}</Text>
+        <Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
+          <Group gap={6} wrap="nowrap">
+            {e.isPrivateHidden ? <IconLock size={14} aria-hidden="true" color={v('text-muted')} /> : null}
+            <Text
+              size="sm"
+              fw={500}
+              lineClamp={2}
+              td={declined ? 'line-through' : undefined}
+              c={declined || e.isPrivateHidden ? 'dimmed' : undefined}
+              fs={e.isPrivateHidden ? 'italic' : undefined}
+              className="duo-plain-text"
+            >
+              {title}
+            </Text>
+          </Group>
+          {e.location && !e.isPrivateHidden ? (
+            <Text size="xs" c="dimmed" lineClamp={1} className="duo-plain-text">{e.location}</Text>
+          ) : null}
+          {declined || (merged.inOurs && !badges.ours) ? (
+            <Text size="xs" c="dimmed">
+              {[declined ? 'Declined' : null, merged.inOurs && !badges.ours ? 'Shown in Ours' : null].filter(Boolean).join(' · ')}
+            </Text>
+          ) : null}
+        </Stack>
+        <Group gap={4} wrap="nowrap" style={{ flex: 'none' }} aria-hidden="true">
+          {badges.ours ? <PersonBadge who="ours" size="xs" decorative /> : null}
+          {badges.people.length > 0 ? <PeopleBadges roles={badges.people} size="xs" /> : null}
+        </Group>
+      </Group>
+    </UnstyledButton>
+  );
+}

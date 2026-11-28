@@ -7,9 +7,15 @@
 import type { Category, ISOTimestamp, Role, Task } from './types';
 import { DOCUMENTS_CATEGORY } from './defaults';
 
-const notImplemented = (name: string): never => {
-  throw new Error(`not implemented: ${name}`);
-};
+const isLive = (c: Category) => c.deletedAt == null;
+
+/** Sort by sortOrder, then name (case-insensitive), then id (deterministic). */
+function compareCategories(a: Category, b: Category): number {
+  if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+  const byName = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  if (byName !== 0) return byName;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
 
 export interface CategoryNode {
   category: Category;
@@ -20,13 +26,43 @@ export interface CategoryNode {
 /**
  * Two-level tree of live categories (deletedAt == null). Archived ones are excluded unless
  * `includeArchived`. Top level and children sorted by sortOrder, then name (case-insensitive).
- * Orphans (parent missing/deleted) are shown at top level.
+ * Orphans (parent missing/deleted) are shown at top level. Children of an archived parent are
+ * hidden with it when archived categories are excluded. A child whose parent is itself a child
+ * (should never happen: rules cap depth at 2) is also shown at top level so nothing disappears.
  */
 export function buildTree(categories: Category[], opts?: { includeArchived?: boolean }): CategoryNode[] {
-  return notImplemented('buildTree');
+  const includeArchived = opts?.includeArchived ?? false;
+  const live = categories.filter(isLive);
+  const liveById = new Map(live.map((c) => [c.id, c] as const));
+  const visible = live.filter((c) => includeArchived || c.archivedAt == null);
+
+  const tops: Category[] = [];
+  const childrenOf = new Map<string, Category[]>();
+  for (const c of visible) {
+    const parent = c.parentId != null ? liveById.get(c.parentId) : undefined;
+    if (c.parentId == null || !parent || parent.parentId != null || parent.id === c.id) {
+      tops.push(c);
+      continue;
+    }
+    // Parent exists; if it is archived and hidden, the child is hidden with it.
+    if (!includeArchived && parent.archivedAt != null) continue;
+    const list = childrenOf.get(parent.id) ?? [];
+    list.push(c);
+    childrenOf.set(parent.id, list);
+  }
+  tops.sort(compareCategories);
+  return tops.map((category) => ({
+    category,
+    children: (childrenOf.get(category.id) ?? []).sort(compareCategories),
+  }));
 }
 
 export type ParentCheck = { ok: true } | { ok: false; reason: string };
+
+/** Live children of `id` (archived included). */
+function liveChildren(categories: Category[], id: string): Category[] {
+  return categories.filter((c) => isLive(c) && c.parentId === id);
+}
 
 /**
  * Whether category `id` (null = a new category) may be placed under `parentId` (null = top level,
@@ -35,20 +71,45 @@ export type ParentCheck = { ok: true } | { ok: false; reason: string };
  * "Sub-categories can't have their own sub-categories."
  */
 export function canSetParent(categories: Category[], id: string | null, parentId: string | null): ParentCheck {
-  return notImplemented('canSetParent');
+  if (parentId == null) return { ok: true };
+  if (id != null && id === parentId) return { ok: false, reason: "A category can't be inside itself." };
+  const parent = categories.find((c) => c.id === parentId && isLive(c));
+  if (!parent) return { ok: false, reason: 'That category no longer exists. Pick another one.' };
+  if (parent.archivedAt != null) return { ok: false, reason: `“${parent.name}” is archived. Unarchive it first, or pick another category.` };
+  if (parent.parentId != null) return { ok: false, reason: "Sub-categories can't have their own sub-categories." };
+  if (id != null) {
+    const self = categories.find((c) => c.id === id && isLive(c));
+    if (!self) return { ok: false, reason: 'That category no longer exists.' };
+    if (self.childCount > 0 || liveChildren(categories, id).length > 0) {
+      return {
+        ok: false,
+        reason: `“${self.name}” has sub-categories, so it can't become a sub-category. Move or delete its sub-categories first.`,
+      };
+    }
+  }
+  return { ok: true };
 }
 
-/** [parent, child] or [top] for a category id; [] for null/unknown. */
+/** [parent, child] or [top] for a category id; [] for null/unknown/deleted. */
 export function breadcrumbParts(categories: Category[], id: string | null): Category[] {
-  return notImplemented('breadcrumbParts');
+  if (id == null) return [];
+  const cat = categories.find((c) => c.id === id && isLive(c));
+  if (!cat) return [];
+  if (cat.parentId == null) return [cat];
+  const parent = categories.find((c) => c.id === cat.parentId && isLive(c));
+  return parent && parent.id !== cat.id ? [parent, cat] : [cat];
 }
+
+/** Text shown for tasks without a (live) category. */
+export const UNCATEGORISED = 'Uncategorised';
 
 /**
  * Display breadcrumb: "Money › Insurance", "Home", or "Uncategorised" for null/unknown/deleted.
  * Emoji are NOT included (the UI adds them).
  */
 export function breadcrumb(categories: Category[], id: string | null): string {
-  return notImplemented('breadcrumb');
+  const parts = breadcrumbParts(categories, id);
+  return parts.length ? parts.map((c) => c.name).join(' › ') : UNCATEGORISED;
 }
 
 export interface CategoryDeletePlan {
@@ -68,9 +129,36 @@ export interface CategoryDeletePlan {
 /**
  * Plan for deleting `id`. With promoteChildren=true (default) children become top-level and keep
  * their tasks; with false, children are deleted too and their tasks move with the parent's.
+ * Tasks already soft-deleted are ignored. An unknown/deleted id yields an empty plan.
  */
 export function planDelete(categories: Category[], tasks: Task[], id: string, opts?: { promoteChildren?: boolean }): CategoryDeletePlan {
-  return notImplemented('planDelete');
+  const promoteChildren = opts?.promoteChildren ?? true;
+  const cat = categories.find((c) => c.id === id && isLive(c));
+  if (!cat) {
+    return {
+      categoryId: id, moveTasksTo: null, children: [], needsPromotePrompt: false, taskMoves: [],
+      storeOpts: { moveTasksTo: null, promoteChildren },
+    };
+  }
+  const parent = cat.parentId != null ? categories.find((c) => c.id === cat.parentId && isLive(c)) : undefined;
+  const moveTasksTo = parent && parent.id !== cat.id ? parent.id : null;
+  const children = liveChildren(categories, id).sort(compareCategories).map((c) => c.id);
+  const childSet = new Set(children);
+  const taskMoves: CategoryDeletePlan['taskMoves'] = [];
+  for (const t of tasks) {
+    if (t.deletedAt != null || t.categoryId == null) continue;
+    if (t.categoryId === id || (!promoteChildren && childSet.has(t.categoryId))) {
+      taskMoves.push({ taskId: t.id, toCategoryId: moveTasksTo });
+    }
+  }
+  return {
+    categoryId: id,
+    moveTasksTo,
+    children,
+    needsPromotePrompt: children.length > 0,
+    taskMoves,
+    storeOpts: { moveTasksTo, promoteChildren },
+  };
 }
 
 /** Next sortOrder to append after `siblings` (max + 1, or 1 when empty). */

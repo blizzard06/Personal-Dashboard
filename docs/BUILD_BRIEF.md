@@ -258,3 +258,15 @@ UI
 - Commit attribution lines (when the integrator commits):
   Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
   Claude-Session: https://claude.ai/code/session_01NScKjz1M1H5yk5jaxDoD6T
+
+## ADDENDUM — owner's answers (28 Nov 2026). These OVERRIDE anything above.
+
+1. Sub-categories = folders (two-level category tree). Unchanged.
+2. **No vault.** The owner declined a separate vault app. ID scans live in Google Drive:
+   - `household.idStorageMode` defaults to `'drive'`. Vault mode stays supported in the data model and code paths, but is no longer the default and the UI must not push the user toward a vault (at most one quiet line in Settings: "You can move IDs to an encrypted vault later").
+   - Each holder's own app-created folder "Documents · <Name>" gets an "IDs" subfolder (created by the app under drive.file, so it is covered by the scope). Identity documents upload into it; ordinary documents into the parent folder. Both shared with the partner as reader only.
+   - Guard rails (all required): Health row "Passkeys on both Google accounts" (self-attested, red until ticked by BOTH people); Health row checks permissions on the IDs folder and every indexed ID file on each open — red if type anyone/domain or any user other than the partner; no thumbnails/previews; identity form still has NO number field and says "Never type the document number here"; alert/renewal titles never contain numbers; runbook says never "make available offline" for ID files and to keep an encrypted USB copy.
+   - The identity Add path is now "Identity (upload to my IDs folder)" plus "Identity (paper copy only / already in Drive — add by link)". Remove "Open in vault" as the default action; show "Open in Drive".
+   - Demo seed: Asha's passport and Ben's driving licence are Drive files in their IDs folders (not vault links).
+3. The owners will use the dashboard day to day instead of the Google Calendar app. The dashboard reads and writes Google Calendar through the Calendar API (this is already the design). Default share choice stays "Show it in Ours here".
+4. **Yes, they have extra personal calendars** (work, gym…). Setup must list every calendar the person owns or can write and let them tick which count as theirs; ticked ones go into `extraCalendarIds`, are merged into that person's view, and each gets a Health row "Shared with <partner> at See all event details" (check via calendarList/ACL visibility from the partner's side: the partner's calendarList contains it with accessRole reader or higher). Demo seed: Asha has an extra "Work" calendar and Ben a "Gym" calendar, each with a few events.
